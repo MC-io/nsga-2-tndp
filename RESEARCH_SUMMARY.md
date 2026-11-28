@@ -103,13 +103,14 @@ Full details, sources and definitions: `docs/mandl_verification.md`. To re-run t
   - The best-operator solution has all 60 routes at 12 stops, and the longest route on the whole front has 22 of the 25 allowed.
   - Direct trips (d0) are only about 27%.
   - Likely cause: short demand-guided paths are padded to `min_len` with *random* stops, and grow mutation adds *random* neighbours. Lengthening a route therefore rarely helps, so selection drives routes to the minimum length.
-- **Demand-guided operators: before vs after** (`docs/demand_guided_operators.md`). Same seeds and budget for both modes, hypervolume with one fixed reference point per instance.
+- **Demand-guided operators: before vs after** (`docs/demand_guided_operators.md`). Same seeds and budget for all variants, hypervolume with one fixed reference point per instance, pairwise Mann-Whitney U tests with Holm correction.
   - **Mandl** (10 seeds): no difference; hypervolume Mann-Whitney p = 0.97. Over 10 seeds the *original* operators already reach ATT 13.480 at TRT 63, equal to Mumford 2013 Table III and John et al. 2014. The earlier operator-end gap (14.588) was a seed-1 artifact. Best ATT over 10 seeds: 10.192 (random) and 10.181 (demand).
-  - **Mumford3** (3 seeds, 100 gens):
-    - Routes get longer where the demand is: best-passenger solutions have 19% of routes at `min_len` instead of 52%.
-    - d0 rises only about 2 points.
-    - The front shifts to higher TRT, and hypervolume falls 3.6%.
-    - An ablation shows the cause is the initialisation restriction (only OD pairs with ≥ 12-stop paths). Without it, hypervolume is +3.0% vs random, best ATT 29.974 and best TRT 2723 (3 seeds only).
+  - **Mumford3** (10 seeds × 3 variants, 100 gens):
+    - **Demand-gain selection alone vs random: no significant difference** on any metric. HV 11154 vs 11093 (p = 0.97); median best ATT 30.175 vs 30.177; median best TRT 2739 vs 2730.5. Routes are not longer either: 87% vs 86% at `min_len`. It is 12% slower.
+    - **With `--restrict-init`, the result is significantly worse.** HV is 10564, −4.8% (Holm p = 0.0005), and median best TRT is 2809.5 (p = 0.0005). Routes are longer (76% at `min_len`), but median best-passenger d0 barely moves: 29.0% vs 28.4%. The flag is off by default.
+    - An earlier 3-seed indication that unrestricted demand mode beats random by 3% HV did not hold at 10 seeds.
+    - Best over 10 seeds: random 29.877 (3560) and 2717 (32.484); demand 29.974 (3899) and 2721 (31.906). Both beat Mumford 2013 Table IV at both ends at 1/8 of its budget, but stay behind John et al. 2014 (29.50; 2301).
+  - **Interpretation**: random padding was not what kept routes at `min_len`. In every variant the longer routes are the ones carrying more exclusive direct demand, so selection already keeps long routes where they pay. Over 10 random-mode seeds, 86% of front routes and 30% of best-passenger routes sit at `min_len`; the earlier "93%" came from a single front lying mostly near the operator end.
 
 ## 6. Performance work
 
@@ -134,9 +135,8 @@ Profiling showed that passenger assignment took about 93% of run time. The follo
 
 **Not implemented.** Each of these was proposed to the user and not yet requested:
 
-1. **Route-length weakness**: done (`--operators demand`, `docs/demand_guided_operators.md`). Open follow-ups:
-   - make the initialisation restriction optional and off by default (it hurts Mumford3);
-   - confirm the ablation with ≥ 10 Mumford3 seeds;
+1. **Route-length weakness**: investigated (`--operators`, `--restrict-init`, `docs/demand_guided_operators.md`). The result is negative: demand-gain stop selection gives no measurable gain. Open:
+   - decide the default (`demand` as specified, or `random`, which is equivalent in quality and about 12% faster);
    - gain per minute of added route time;
    - `p_random` sensitivity.
 2. **Generation budget and convergence**: no rule exists yet. Mandl plateaus within about 100–200 generations; Mumford3 needs several hundred or more. Suggested approach: one long run per instance, then pick a budget where hypervolume gains fall below about 0.1% per 50 generations.
