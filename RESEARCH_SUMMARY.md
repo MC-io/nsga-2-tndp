@@ -43,7 +43,7 @@ passenger cost against operator cost, using NSGA-II (Deb et al., 2002).
 | Step | What it does |
 |---|---|
 | Initialisation | Each route is either demand-guided (50%) or a random walk (50%). A demand-guided route is the shortest path of an OD pair sampled in proportion to demand; if it has too few stops it is padded (random or demand mode, see below). With `--restrict-init` (demand mode, off by default) only OD pairs whose shortest path already has `min_len`–`max_len` stops are drawn. A random walk starts from a stop already covered, preferably one next to an uncovered node. The set then goes through repair. |
-| Stop selection (`--operators`) | `random` (the original operators): stops added at a route terminal are drawn uniformly. `demand` (default): drawn ∝ *demand gain* + ε, the demand between the candidate and the route's stops that no other route serves directly, or uniformly with probability `--p-random` (0.2). Applies to padding (initialisation, replace_route), the grow mutation and repair of too-short routes. Details and results: `docs/demand_guided_operators.md`. |
+| Stop selection (`--operators`) | `random` (default; the original operators): stops added at a route terminal are drawn uniformly. `demand` (option): drawn ∝ *demand gain* + ε, the demand between the candidate and the route's stops that no other route serves directly, or uniformly with probability `--p-random` (0.2). Applies to padding (initialisation, replace_route), the grow mutation and repair of too-short routes. Details and results: `docs/demand_guided_operators.md`. |
 | Selection | Binary tournament on rank, then crowding distance. |
 | Crossover (p=0.9) | Mumford (2013). Each child alternately takes a route from each parent, choosing the route that shares a stop with the child and adds the largest proportion of uncovered stops. Two children are produced (A-first and B-first). |
 | Mutation (p=0.9, one picked uniformly) | **grow_shrink**: add or remove 1…n_routes/2 terminal stops (added stops by stop selection, above). **reroute**: replace a segment between two stops with the shortest path, or with a random detour (5 attempts). **replace_route**: drop the route with the least direct demand per minute (or, half the time, a random route) and add the shortest path of a high-demand OD pair that currently needs a transfer. **exchange_tails**: two routes crossing at a stop swap their tails. |
@@ -136,7 +136,7 @@ Profiling showed that passenger assignment took about 93% of run time. The follo
 **Not implemented.** Each of these was proposed to the user and not yet requested:
 
 1. **Route-length weakness**: investigated (`--operators`, `--restrict-init`, `docs/demand_guided_operators.md`). The result is negative: demand-gain stop selection gives no measurable gain. Open:
-   - decide the default (`demand` as specified, or `random`, which is equivalent in quality and about 12% faster);
+   - the default is now `random` (equivalent quality, about 12% faster on Mumford3); `demand` remains an option;
    - gain per minute of added route time;
    - `p_random` sensitivity.
 2. **Generation budget and convergence**: no rule exists yet. Mandl plateaus within about 100–200 generations; Mumford3 needs several hundred or more. Suggested approach: one long run per instance, then pick a budget where hypervolume gains fall below about 0.1% per 50 generations.

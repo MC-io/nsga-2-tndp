@@ -48,9 +48,9 @@ def parse_args():
     tn.add_argument("--min-len", type=int, default=2, help="min stops per route")
     tn.add_argument("--max-len", type=int, default=8, help="max stops per route")
     tn.add_argument("--transfer-penalty", type=float, default=5.0)
-    tn.add_argument("--operators", default="demand", choices=["demand", "random"],
-                    help="how stops are added when routes grow: by demand gain or uniformly at random "
-                    "(random = the original operators)")
+    tn.add_argument("--operators", default="random", choices=["random", "demand"],
+                    help="how stops are added when routes grow: uniformly at random (the original "
+                    "operators) or by demand gain (no measurable gain, see docs/demand_guided_operators.md)")
     tn.add_argument("--p-random", type=float, default=0.2,
                     help="demand operators: probability of a uniform stop pick instead of a gain-weighted one")
     tn.add_argument("--restrict-init", action="store_true",

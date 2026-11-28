@@ -56,7 +56,7 @@ Not changed, and still random: the random-walk half of the initialisation, route
 ### Switch and reproducibility
 
 - **Flags:**
-  - `--operators {demand,random}` (default `demand`);
+  - `--operators {random,demand}` (default `random` since this experiment; it was `demand` while the runs below were made, and every run sets the mode explicitly);
   - `--p-random` (default 0.2);
   - `--restrict-init` (default off).
 
@@ -223,7 +223,7 @@ Caveats:
 - **For the thesis:** demand-gain stop selection is a negative result. It is cheap and does no harm, but it brings no measurable gain on either instance. Restricting the initialisation to OD pairs whose paths already have a valid length is clearly harmful on instances with a large `min_len`.
 
 **Open choices and next steps** (not done):
-- The default is still `--operators demand`, as originally specified. Given these results, `random` would be the simpler default, and it is about 12% faster on Mumford3.
+- The default was switched to `--operators random` after this experiment: equivalent quality, about 12% faster on Mumford3. Demand mode remains available as `--operators demand`.
 - A gain per minute of added route time remains untested. The current gain ignores the TRT cost of a stop.
 - `p_random` sensitivity is untested.
 - Longer Mumford3 runs are needed: these fronts are not converged at 100 generations.

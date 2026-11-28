@@ -31,7 +31,7 @@ Benchmark instances (Mandl, Mumford0-3) are ready to use in `data/`; see
 | NSGA-II | `--pop`, `--gens`, `--pc`, `--pm`, `--seed` |
 | Speed | `--workers N` evaluates offspring in N processes (`0` = all cores); same results as `1`. Worth it from ~100 nodes up. |
 | TNDP | `--routes` (number of routes), `--min-len`/`--max-len` (stops per route), `--transfer-penalty` (minutes) |
-| Operators | `--operators demand` (default) adds stops to routes by demand gain, `--operators random` uniformly at random (the original operators, bit-identical to earlier results); `--p-random` (default 0.2) = share of uniform picks in demand mode; `--restrict-init` = demand-mode initialisation only from OD pairs whose shortest path already has a valid number of stops (off by default) |
+| Operators | `--operators random` (default) adds stops to routes uniformly at random (the original operators); `--operators demand` by demand gain (an option; no measurable gain on Mandl or Mumford3, see `docs/demand_guided_operators.md`); `--p-random` (default 0.2) = share of uniform picks in demand mode; `--restrict-init` = demand-mode initialisation only from OD pairs whose shortest path already has a valid number of stops (off by default) |
 
 ## Model
 

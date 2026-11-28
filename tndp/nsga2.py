@@ -43,7 +43,7 @@ class NSGA2Config:
     max_route_len: int = 8
     transfer_penalty: float = 5.0       # minutes added per transfer
     guided_init_prob: float = 0.5       # share of demand-guided routes at init
-    operators: str = "demand"           # stop selection when routes grow: "demand" or "random"
+    operators: str = "random"           # stop selection when routes grow: "random" or "demand"
     p_random: float = 0.2               # demand mode: share of uniform (unguided) stop picks
     restrict_init: bool = False         # demand mode: init only from OD pairs with valid-length paths
     mutation_weights: dict[str, float] = field(default_factory=dict)
