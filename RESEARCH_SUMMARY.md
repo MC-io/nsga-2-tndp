@@ -139,7 +139,7 @@ Profiling showed that passenger assignment took about 93% of run time. The follo
    - the default is now `random` (equivalent quality, about 12% faster on Mumford3); `demand` remains an option;
    - gain per minute of added route time;
    - `p_random` sensitivity.
-2. **Generation budget and convergence**: no rule exists yet. Mandl plateaus within about 100–200 generations; Mumford3 needs several hundred or more. Suggested approach: one long run per instance, then pick a budget where hypervolume gains fall below about 0.1% per 50 generations.
+2. **Generation budget and convergence**: measured with one 1000-generation run per instance (`docs/convergence.md`, `tools/convergence.py`, fixed HV reference). Mandl: the 50-generation HV gain first falls below 0.1% at generation 259 and stays there from 725; 200 generations give 99.1% of the final HV, and multiple seeds beat one long run at the extremes. Mumford3: the criterion is not reached in 1000 generations (0.5–0.9% per 50 generations at the end), yet the run reaches best ATT 29.187, better than John et al. 2014 (29.50), and best TRT 2455 (theirs 2301). The front fills the whole population (100) from generation 411, so test pop 200 next.
 3. **Early stopping** (`--patience`) based on hypervolume stagnation.
 4. **Multi-seed batch script**: partly done. `tools/compare_operators.py` runs seeds × operator modes sequentially and reports with one fixed hypervolume reference per instance (`--hv-ref DIR=ATT,TRT`), plus Mann-Whitney U on HV. Still missing: other parameter sweeps and parallel runs of independent seeds.
 5. **Checkpointing and resume**: a finished or interrupted run cannot be continued. This matters for long or cloud runs on spot instances.
