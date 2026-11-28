@@ -1,6 +1,7 @@
 # NSGA-II for the Transit Network Design Problem
 
-Pure Python (only `numpy`; `matplotlib` optional for the Pareto plot).
+Python + `numpy`. Optional: `scipy` (passenger assignment ~5x faster, same
+results) and `matplotlib` (plots).
 
 ```
 python main.py --synthetic 6x6 --routes 8 --min-len 3 --max-len 10 --gens 100 --seed 1
@@ -10,16 +11,27 @@ python main.py --network data/example_network.csv --demand data/example_demand.t
 
 Outputs (in `--out`, default `results/`): `pareto_front.csv`, `pareto_front.json`
 (route sets), `history.csv` (per-generation convergence, incl. hypervolume) and
-`pareto_front.png` if matplotlib is installed.
+three plots (if matplotlib is installed):
+
+- `pareto_front.png` - the trade-off curve, with both extremes labelled
+- `convergence.png` - hypervolume, best ATT and best TRT per generation
+- `route_maps.png` - the best-for-passengers and best-for-operator networks on the
+  street map. Uses `--coords` (n x 2 file, see `data/example_coords.txt`) if
+  given; otherwise the layout is computed from the travel times.
 
 ## Inputs
+
+Benchmark instances (Mandl, Mumford0-3) are ready to use in `data/`; see
+`data/README.md` for their sizes and the route parameters used in the literature.
 
 | Input | Format |
 |---|---|
 | Street network | travel-time matrix (`Inf` = no link, Mumford/Mandl style) **or** edge list CSV `from,to,time` (0-based ids). Treated as undirected. |
 | OD demand | n x n matrix, `D[i][j]` = trips from i to j |
 | NSGA-II | `--pop`, `--gens`, `--pc`, `--pm`, `--seed` |
+| Speed | `--workers N` evaluates offspring in N processes (`0` = all cores); same results as `1`. Worth it from ~100 nodes up. |
 | TNDP | `--routes` (number of routes), `--min-len`/`--max-len` (stops per route), `--transfer-penalty` (minutes) |
+| Operators | `--operators demand` (default) adds stops to routes by demand gain, `--operators random` uniformly at random (the original operators, bit-identical to earlier results); `--p-random` (default 0.2) = share of uniform picks in demand mode |
 
 ## Model
 
@@ -42,7 +54,8 @@ Reported per solution: d0/d1/d2/d_un = % of demand with 0/1/2/more-or-unserved t
 
 | Step | What it does |
 |---|---|
-| Initialisation | 50% demand-guided routes (shortest path of an OD pair sampled ∝ demand), 50% random walks started from already-covered nodes on the frontier → connected sets with spread coverage. |
+| Initialisation | 50% demand-guided routes (shortest path of an OD pair sampled ∝ demand; in demand mode only pairs whose path already has `min_len`–`max_len` stops), 50% random walks started from already-covered nodes on the frontier → connected sets with spread coverage. |
+| Stop selection | Wherever a route is lengthened at a terminal (padding short routes at init and in replace route, grow mutation, repair): `demand` mode samples the new stop ∝ its *demand gain* (+ ε), the demand between it and the route's stops that no other route serves directly; with probability `p_random` it picks uniformly. `random` mode always picks uniformly. See `docs/demand_guided_operators.md`. |
 | Selection | Binary tournament on (rank, crowding distance). |
 | Crossover | Mumford (2013): child alternately takes a route from each parent, choosing the one that shares a stop with the child and adds the largest proportion of uncovered stops. Two children (A-first, B-first). |
 | Mutation (one, at random) | **grow/shrink** terminal stops · **reroute** a segment via a shortcut or random detour · **replace route**: drop the route with least direct demand per minute and add the shortest path of a high-demand OD pair that currently needs a transfer · **exchange tails** of two routes crossing at a stop. Weights configurable via `NSGA2Config.mutation_weights`. |
@@ -56,5 +69,8 @@ tndp/network.py     graph + demand, loaders, shortest paths, synthetic grid city
 tndp/evaluation.py  passenger assignment, objectives, constraints
 tndp/operators.py   init, crossover, mutations, repair
 tndp/nsga2.py       NSGA-II core
+tndp/plots.py       matplotlib figures
 main.py             CLI
+tools/              data conversion, Mandl verification, operator comparison experiment
+tests/              unit tests: python -m unittest discover tests
 ```

@@ -18,6 +18,7 @@ from __future__ import annotations
 import heapq
 import math
 import random
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
@@ -62,6 +63,7 @@ class TransitNetwork:
 
         flat = self.sym_demand.ravel()
         self._od_cum = np.cumsum(flat)
+        self._od_cum_by_length: dict[tuple[int, int], np.ndarray | None] = {}
 
     # ------------------------------------------------------------------ graph
     def edge_time(self, u: int, v: int) -> float:
@@ -139,11 +141,40 @@ class TransitNetwork:
                     heapq.heappush(heap, (nd, v))
         return None
 
+    @cached_property
+    def path_stops(self) -> np.ndarray:
+        """n x n: number of stops on :meth:`shortest_path` between every pair."""
+        stops = np.zeros((self.n, self.n), dtype=int)
+        for s in range(self.n):
+            pred, row = self._pred[s], stops[s]
+            # Link times are positive, so a predecessor is always strictly closer.
+            for t in np.argsort(self.dist[s], kind="stable"):
+                row[t] = 1 if t == s else row[pred[t]] + 1
+        return stops
+
     # ----------------------------------------------------------------- demand
-    def sample_od_pair(self, rng: random.Random, weights: np.ndarray | None = None) -> tuple[int, int]:
+    @cached_property
+    def pair_demand(self) -> np.ndarray:
+        """D + D^T: demand between two nodes in both directions (zero diagonal)."""
+        return self.demand + self.demand.T
+
+    def od_cum_by_length(self, min_stops: int, max_stops: int) -> np.ndarray | None:
+        """Cumulative demand over the OD pairs whose shortest path has between
+        ``min_stops`` and ``max_stops`` stops (for :meth:`sample_od_pair`), or
+        ``None`` if those pairs carry no demand."""
+        key = (min_stops, max_stops)
+        if key not in self._od_cum_by_length:
+            ok = (self.path_stops >= min_stops) & (self.path_stops <= max_stops)
+            cum = np.cumsum(np.where(ok, self.sym_demand, 0.0).ravel())
+            self._od_cum_by_length[key] = cum if cum[-1] > 0 else None
+        return self._od_cum_by_length[key]
+
+    def sample_od_pair(self, rng: random.Random, weights: np.ndarray | None = None,
+                       cum: np.ndarray | None = None) -> tuple[int, int]:
         """Draw an unordered OD pair (i < j) with probability proportional to demand
-        (or to the given n x n ``weights``)."""
-        cum = self._od_cum if weights is None else np.cumsum(weights.ravel())
+        (or to the given n x n ``weights``, or to a precomputed cumulative ``cum``)."""
+        if cum is None:
+            cum = self._od_cum if weights is None else np.cumsum(weights.ravel())
         if cum[-1] <= 0:
             i, j = rng.sample(range(self.n), 2)
             return min(i, j), max(i, j)
@@ -212,16 +243,24 @@ def load_network(network_path: str | Path, demand_path: str | Path,
         lines = [_parse_tokens(l) for l in Path(network_path).read_text().splitlines()]
         lines = [l for l in lines if l]
         fmt = "edges" if all(len(l) == 3 for l in lines) and n != 3 else "matrix"
+    mismatch = "- are the network and demand files from the same instance?"
     if fmt == "edges":
         edges = read_edge_list(network_path)
+        n_net = max(max(e) for e in edges) + 1 if edges else 0
+        if n_net != n:
+            raise ValueError(f"{network_path} has {n_net} nodes but {demand_path} is a "
+                             f"{n}x{n} demand matrix {mismatch}")
     elif fmt == "matrix":
         m = read_matrix(network_path)
         if m.shape != demand.shape:
-            raise ValueError(f"travel-time matrix is {m.shape} but demand is {demand.shape}")
+            raise ValueError(f"{network_path} is a {m.shape[0]}x{m.shape[1]} travel-time matrix but "
+                             f"{demand_path} is a {n}x{n} demand matrix {mismatch}")
         edges = edges_from_matrix(m)
     else:
         raise ValueError(f"unknown network format {fmt!r}")
     coords = read_matrix_rect(coords_path) if coords_path else None
+    if coords is not None and coords.shape[0] != n:
+        raise ValueError(f"{coords_path} has {coords.shape[0]} coordinates but the instance has {n} nodes")
     return TransitNetwork(n, edges, demand, coords)
 
 

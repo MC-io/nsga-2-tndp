@@ -28,6 +28,10 @@ route-expanded graph:
 A trip from o starts already on board every route through o (the first boarding
 is free), so the number of paid boardings on the shortest path is the number of
 transfers.
+
+If scipy is installed the assignment runs on its compiled Dijkstra
+(:func:`_assign_scipy`, typically 10-20x faster); otherwise on the pure-Python
+reference implementation (:func:`_assign_python`).  Both give the same result.
 """
 
 from __future__ import annotations
@@ -38,6 +42,16 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .network import INF, TransitNetwork
+
+try:
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import dijkstra as _sp_dijkstra
+except ImportError:  # pragma: no cover
+    _sp_dijkstra = None
+
+# Tie-break weight for the scipy path (see _assign_scipy); far below any real
+# travel-time difference, far above floating-point noise.
+_TIE_EPS = 1e-6
 
 
 @dataclass
@@ -59,7 +73,84 @@ class Evaluation:
 
 
 def assign_passengers(routes: list[list[int]], net: TransitNetwork, transfer_penalty: float):
-    """Return (time, transfers) n x n matrices of the best itinerary for every OD pair."""
+    """Return (time, transfers) n x n matrices of the best itinerary for every OD pair.
+    Unreachable pairs have time ``inf`` and transfers ``-1``."""
+    if _sp_dijkstra is not None:
+        return _assign_scipy(routes, net, transfer_penalty)
+    return _assign_python(routes, net, transfer_penalty)
+
+
+def _assign_scipy(routes: list[list[int]], net: TransitNetwork, transfer_penalty: float):
+    """Same route-expanded graph, solved with scipy's C Dijkstra.
+
+    scipy has no multi-source or lexicographic Dijkstra, so the search starts at
+    the stop node o and every boarding (including the first) costs
+    ``penalty + eps`` and every alighting ``eps``.  For a stop-to-stop path with
+    b boardings (and so b alightings):
+
+        dist = in-vehicle + b * (penalty + 2 eps)
+        ATT time = in-vehicle + (b - 1) * penalty = dist - penalty - 2 eps * b
+
+    The eps makes equally fast itineraries with fewer boardings win, as in the
+    lexicographic (time, transfers) order of the Python version.  b is read off
+    the shortest-path tree: the boardings on the path to each node are summed by
+    pointer jumping over the predecessor array, all origins at once.
+    """
+    n = net.n
+    rows, cols, wts = [], [], []
+    size = n
+    for route in routes:
+        base = size
+        k = len(route)
+        rn = list(range(base, base + k))
+        rows += route + rn                       # board s -> (r, s), alight (r, s) -> s
+        cols += rn + route
+        wts += [transfer_penalty + _TIE_EPS] * k + [_TIE_EPS] * k
+        for i in range(k - 1):                   # ride, both directions
+            t = net.adj[route[i]][route[i + 1]]
+            rows += [base + i, base + i + 1]
+            cols += [base + i + 1, base + i]
+            wts += [t, t]
+        size += k
+
+    time = np.full((n, n), INF)
+    transfers = np.full((n, n), -1, dtype=int)
+    served = set().union(*map(set, routes)) if routes else set()
+    origins = np.array([o for o in range(n) if o in served and net.demand[o].any()], dtype=np.int64)
+    if len(origins) == 0:
+        np.fill_diagonal(time, 0.0)
+        np.fill_diagonal(transfers, 0)
+        return time, transfers
+
+    graph = csr_matrix((wts, (rows, cols)), shape=(size, size))
+    dist, pred = _sp_dijkstra(graph, directed=True, indices=origins, return_predecessors=True)
+
+    # Boardings on the tree path to every node: an edge pred -> v is a boarding
+    # when pred is a stop node (< n) and v a route node (>= n).
+    node = np.arange(size)
+    reached = pred >= 0
+    boards = (reached & (node >= n) & (pred < n)).astype(np.int32).ravel()
+    # Flat indices into the (origins x size) arrays; roots/unreached point to themselves.
+    offset = (np.arange(len(origins)) * size)[:, None]
+    up = (np.where(reached, pred, node) + offset).ravel()
+    while True:
+        nxt = up[up]
+        if (nxt == up).all():
+            break
+        boards += boards[up]
+        up = nxt
+    b = boards.reshape(len(origins), size)[:, :n]
+    d = dist[:, :n]
+    ok = np.isfinite(d)
+    time[origins] = np.where(ok, d - transfer_penalty - 2 * _TIE_EPS * b, INF)
+    transfers[origins] = np.where(ok, b - 1, -1)
+    np.fill_diagonal(time, 0.0)
+    np.fill_diagonal(transfers, 0)
+    return time, transfers
+
+
+def _assign_python(routes: list[list[int]], net: TransitNetwork, transfer_penalty: float):
+    """Pure-Python reference implementation (multi-source lexicographic Dijkstra)."""
     n = net.n
     adj: list[list[tuple[int, float, int]]] = [[] for _ in range(n)]
     on_route: list[list[int]] = [[] for _ in range(n)]   # route nodes at each stop
@@ -144,6 +235,6 @@ def evaluate(routes: list[list[int]], net: TransitNetwork, min_len: int, max_len
                  + len_viol / max(1, max_len)
                  + duplicates)
     return Evaluation(att=att, trt=trt, violation=violation,
-                      d0=d0, d1=d1, d2=d2, d_un=100.0 - d0 - d1 - d2,
+                      d0=d0, d1=d1, d2=d2, d_un=max(0.0, 100.0 - d0 - d1 - d2),
                       unserved=100.0 * unserved / total if total > 0 else 0.0,
                       uncovered_nodes=uncovered)

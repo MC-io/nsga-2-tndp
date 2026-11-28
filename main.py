@@ -17,6 +17,8 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import random
+import sys
 from pathlib import Path
 
 from tndp import NSGA2, NSGA2Config, grid_instance, load_network
@@ -28,6 +30,8 @@ def parse_args():
     src.add_argument("--network", help="travel-time matrix or edge-list CSV (from,to,time)")
     src.add_argument("--demand", help="n x n OD demand matrix")
     src.add_argument("--format", default="auto", choices=["auto", "matrix", "edges"])
+    src.add_argument("--coords", help="optional n x 2 node coordinates for the route map "
+                     "(without it a layout is computed from travel times)")
     src.add_argument("--synthetic", metavar="RxC", help="use a random grid city instead, e.g. 6x6")
 
     ga = p.add_argument_group("NSGA-II")
@@ -35,13 +39,20 @@ def parse_args():
     ga.add_argument("--gens", type=int, default=200)
     ga.add_argument("--pc", type=float, default=0.9, help="crossover probability")
     ga.add_argument("--pm", type=float, default=0.9, help="mutation probability per offspring")
-    ga.add_argument("--seed", type=int, default=None)
+    ga.add_argument("--seed", type=int, default=None, help="random if omitted")
+    ga.add_argument("--workers", type=int, default=1,
+                    help="parallel processes for evaluation (0 = all CPU cores); worth it on large instances")
 
     tn = p.add_argument_group("transit network")
     tn.add_argument("--routes", type=int, default=6, help="number of routes")
     tn.add_argument("--min-len", type=int, default=2, help="min stops per route")
     tn.add_argument("--max-len", type=int, default=8, help="max stops per route")
     tn.add_argument("--transfer-penalty", type=float, default=5.0)
+    tn.add_argument("--operators", default="demand", choices=["demand", "random"],
+                    help="how stops are added when routes grow: by demand gain or uniformly at random "
+                    "(random = the original operators)")
+    tn.add_argument("--p-random", type=float, default=0.2,
+                    help="demand operators: probability of a uniform stop pick instead of a gain-weighted one")
 
     p.add_argument("--out", default="results", help="output directory")
     p.add_argument("--quiet", action="store_true")
@@ -66,39 +77,42 @@ def save_results(out: Path, front, history, net) -> None:
         w.writerows(history)
 
     try:
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
+        from tndp.plots import save_all_plots
     except ImportError:
-        print("(install matplotlib to also get pareto_front.png)")
+        print("(install matplotlib to also get the plots)")
         return
-    fig, ax = plt.subplots(figsize=(6, 4.5))
-    ax.plot([i.ev.trt for i in front], [i.ev.att for i in front], "o-", ms=4)
-    ax.set_xlabel("Operator cost: total route time (TRT)")
-    ax.set_ylabel("Passenger cost: average travel time (ATT)")
-    ax.set_title("NSGA-II Pareto front")
-    ax.grid(alpha=0.3)
-    fig.tight_layout()
-    fig.savefig(out / "pareto_front.png", dpi=150)
-    plt.close(fig)
+    for path in save_all_plots(out, net, front, history):
+        print(f"plot: {path.name}")
 
 
 def main():
+    sys.stdout.reconfigure(line_buffering=True)  # show progress live even when redirected
     a = parse_args()
     if a.synthetic:
         r, c = map(int, a.synthetic.lower().split("x"))
         net = grid_instance(r, c, seed=a.seed or 0)
     elif a.network and a.demand:
-        net = load_network(a.network, a.demand, a.format)
+        try:
+            net = load_network(a.network, a.demand, a.format, a.coords)
+        except (ValueError, OSError) as e:
+            raise SystemExit(f"error: {e}")
     else:
         raise SystemExit("give --network and --demand, or --synthetic RxC")
     n_edges = sum(len(x) for x in net.adj) // 2
     print(f"instance: {net.n} nodes, {n_edges} links, total demand {net.total_demand:.0f}")
+    if a.seed is None:
+        a.seed = random.SystemRandom().randrange(1_000_000)
+    print(f"seed: {a.seed}  (rerun with --seed {a.seed} to reproduce)")
+    print(f"operators: {a.operators}" + (f" (p_random {a.p_random})" if a.operators == "demand" else ""))
 
     cfg = NSGA2Config(pop_size=a.pop, generations=a.gens, crossover_prob=a.pc, mutation_prob=a.pm,
                       seed=a.seed, n_routes=a.routes, min_route_len=a.min_len, max_route_len=a.max_len,
-                      transfer_penalty=a.transfer_penalty, verbose=not a.quiet)
-    algo = NSGA2(net, cfg)
+                      transfer_penalty=a.transfer_penalty, operators=a.operators, p_random=a.p_random,
+                      workers=a.workers, verbose=not a.quiet)
+    try:
+        algo = NSGA2(net, cfg)
+    except ValueError as e:
+        raise SystemExit(f"error: {e}")
     _, front = algo.run()
 
     if not front:
