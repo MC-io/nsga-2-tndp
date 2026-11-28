@@ -15,9 +15,12 @@ evaluation) live in :mod:`tndp.operators` and :mod:`tndp.evaluation`.
 from __future__ import annotations
 
 import math
+import multiprocessing as mp
+import os
 import random
 import time
 from dataclasses import dataclass, field
+from functools import cached_property
 
 from .evaluation import Evaluation, canonical_route, evaluate
 from .network import TransitNetwork
@@ -40,7 +43,11 @@ class NSGA2Config:
     max_route_len: int = 8
     transfer_penalty: float = 5.0       # minutes added per transfer
     guided_init_prob: float = 0.5       # share of demand-guided routes at init
+    operators: str = "random"           # stop selection when routes grow: "random" or "demand"
+    p_random: float = 0.2               # demand mode: share of uniform (unguided) stop picks
+    restrict_init: bool = False         # demand mode: init only from OD pairs with valid-length paths
     mutation_weights: dict[str, float] = field(default_factory=dict)
+    workers: int = 1                    # processes evaluating offspring; 0 = all CPU cores
     verbose: bool = True
     log_every: int = 10
 
@@ -64,8 +71,10 @@ class Individual:
     def feasible(self) -> bool:
         return self.ev.violation <= EPS
 
-    @property
+    @cached_property
     def key(self):
+        """Order-independent identity of the route set (routes are never mutated
+        in place once wrapped in an Individual)."""
         return tuple(sorted(canonical_route(r) for r in self.routes))
 
 
@@ -143,28 +152,67 @@ def hypervolume_2d(points: list[tuple[float, float]], ref: tuple[float, float]) 
     return hv
 
 
+# Worker processes receive the instance once (via the pool initializer) instead
+# of with every task.
+_worker_args: tuple | None = None
+
+
+def _init_worker(net: TransitNetwork, min_len: int, max_len: int, penalty: float) -> None:
+    global _worker_args
+    _worker_args = (net, min_len, max_len, penalty)
+
+
+def _evaluate_in_worker(routes: RouteSet) -> Evaluation:
+    return evaluate(routes, *_worker_args)
+
+
 class NSGA2:
     def __init__(self, net: TransitNetwork, cfg: NSGA2Config):
         if cfg.min_route_len < 2 or cfg.max_route_len < cfg.min_route_len:
             raise ValueError("need 2 <= min_route_len <= max_route_len")
+        if cfg.operators not in ("random", "demand"):
+            raise ValueError(f"operators must be 'random' or 'demand', not {cfg.operators!r}")
+        if not 0.0 <= cfg.p_random <= 1.0:
+            raise ValueError("p_random must be between 0 and 1")
+        # Every node must be covered and the routes must be connected, so they
+        # share at least n_routes - 1 stops: k routes reach at most k*max - (k-1) nodes.
+        reach = cfg.n_routes * cfg.max_route_len - (cfg.n_routes - 1)
+        if reach < net.n:
+            raise ValueError(
+                f"{cfg.n_routes} connected routes of at most {cfg.max_route_len} stops can serve at most "
+                f"{reach} nodes, but the network has {net.n}; no feasible route set exists. "
+                f"Use more routes or a larger max length.")
         self.net = net
         self.cfg = cfg
         self.rng = random.Random(cfg.seed)
-        self.cons = RouteConstraints(cfg.n_routes, cfg.min_route_len, cfg.max_route_len)
+        self.cons = RouteConstraints(cfg.n_routes, cfg.min_route_len, cfg.max_route_len,
+                                     cfg.operators, cfg.p_random, cfg.restrict_init)
         self._cache: dict = {}
+        self._pool = None
+        self._workers = 1
         self.history: list[dict] = []
         self.hv_ref: tuple[float, float] | None = None
 
     # ------------------------------------------------------------ evaluation
-    def _evaluate(self, ind: Individual) -> Individual:
-        key = ind.key
-        ev = self._cache.get(key)
-        if ev is None:
-            ev = evaluate(ind.routes, self.net, self.cons.min_len, self.cons.max_len,
-                          self.cfg.transfer_penalty)
-            self._cache[key] = ev
-        ind.ev = ev
-        return ind
+    def _evaluate_all(self, inds: list[Individual]) -> list[Individual]:
+        """Evaluate a batch, skipping route sets already seen.  Evaluation is
+        deterministic, so results do not depend on the number of workers."""
+        todo: dict = {}
+        for ind in inds:
+            if ind.key not in self._cache:
+                todo.setdefault(ind.key, ind.routes)
+        if todo:
+            keys, route_sets = list(todo), list(todo.values())
+            if self._pool is not None:
+                chunk = max(1, len(route_sets) // (4 * self._workers))
+                evs = self._pool.map(_evaluate_in_worker, route_sets, chunksize=chunk)
+            else:
+                evs = [evaluate(r, self.net, self.cons.min_len, self.cons.max_len, self.cfg.transfer_penalty)
+                       for r in route_sets]
+            self._cache.update(zip(keys, evs))
+        for ind in inds:
+            ind.ev = self._cache[ind.key]
+        return inds
 
     # ------------------------------------------------------------- selection
     def _tournament(self, pop: list[Individual]) -> Individual:
@@ -188,8 +236,8 @@ class NSGA2:
                 if rng.random() < cfg.mutation_prob:
                     child = mutate(child, self.net, self.cons, rng, cfg.mutation_weights)
                 child = repair(child, self.net, self.cons, rng)
-                children.append(self._evaluate(Individual(child)))
-        return children[:cfg.pop_size]
+                children.append(Individual(child))
+        return self._evaluate_all(children[:cfg.pop_size])
 
     def _survivors(self, combined: list[Individual]) -> list[Individual]:
         """Elitist (mu + lambda) survival.  Duplicated route sets are pushed to the
@@ -242,10 +290,24 @@ class NSGA2:
     # ------------------------------------------------------------------ run
     def run(self) -> tuple[list[Individual], list[Individual]]:
         """Return (final population, feasible Pareto front sorted by ATT)."""
+        workers = self.cfg.workers or os.cpu_count() or 1
+        if workers <= 1:
+            return self._run()
+        # On Windows the workers re-import the caller's main module, so scripts
+        # using workers > 1 need an ``if __name__ == "__main__":`` guard.
+        args = (self.net, self.cons.min_len, self.cons.max_len, self.cfg.transfer_penalty)
+        with mp.Pool(workers, initializer=_init_worker, initargs=args) as pool:
+            self._pool, self._workers = pool, workers
+            try:
+                return self._run()
+            finally:
+                self._pool = None
+
+    def _run(self) -> tuple[list[Individual], list[Individual]]:
         t0 = time.perf_counter()
-        pop = [self._evaluate(Individual(initial_route_set(self.net, self.cons, self.rng,
-                                                           self.cfg.guided_init_prob)))
-               for _ in range(self.cfg.pop_size)]
+        pop = self._evaluate_all([Individual(initial_route_set(self.net, self.cons, self.rng,
+                                                               self.cfg.guided_init_prob))
+                                  for _ in range(self.cfg.pop_size)])
         for front in fast_non_dominated_sort(pop):
             assign_crowding_distance(front)
         self._log(0, pop, t0)
