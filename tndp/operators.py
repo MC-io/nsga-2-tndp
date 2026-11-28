@@ -36,8 +36,11 @@ gain* (``"demand"``): the demand between the candidate and the stops already on
 the route that no other route serves directly (:func:`demand_gain`).  The
 candidate is sampled with probability proportional to gain + a small epsilon,
 and with probability ``p_random`` uniformly instead, so selection stays
-stochastic.  In demand mode the initial demand-guided routes are also drawn
-from OD pairs whose shortest path already has a valid number of stops.
+stochastic.  With ``restrict_init`` (demand mode only, off by default) the
+initial demand-guided routes are also drawn only from OD pairs whose shortest
+path already has a valid number of stops.  On Mumford3 this concentrates the
+initial routes on the few long-distance pairs and hurts the operator end (see
+docs/demand_guided_operators.md).
 """
 
 from __future__ import annotations
@@ -62,6 +65,7 @@ class RouteConstraints:
     # Operator settings (not constraints, but needed wherever the bounds are):
     operators: str = "random"   # how stops are added to routes: "random" or "demand"
     p_random: float = 0.2       # demand mode: chance of a uniform pick instead
+    restrict_init: bool = False  # demand mode: init only from OD pairs with valid-length paths
 
     @property
     def guided(self) -> bool:
@@ -378,10 +382,11 @@ def initial_route_set(net: TransitNetwork, c: RouteConstraints, rng: random.Rand
                       guided_prob: float = 0.5) -> RouteSet:
     routes: RouteSet = []
     seen: set[tuple[int, ...]] = set()
-    # Demand mode: draw OD pairs whose shortest path already has a valid length
-    # (all pairs if those carry no demand); pad the rest by demand gain.
+    # Demand mode: pad short routes by demand gain; with restrict_init, draw only
+    # OD pairs whose shortest path already has a valid length (all pairs if
+    # those carry no demand).
     direct = np.zeros((net.n, net.n), dtype=bool) if c.guided else None
-    cum = net.od_cum_by_length(c.min_len, c.max_len) if c.guided else None
+    cum = net.od_cum_by_length(c.min_len, c.max_len) if c.guided and c.restrict_init else None
     for _ in range(50 * c.n_routes):
         if len(routes) == c.n_routes:
             break

@@ -8,9 +8,9 @@ import unittest
 
 import numpy as np
 
-from tndp.network import TransitNetwork
+from tndp.network import TransitNetwork, grid_instance
 from tndp.operators import (RouteConstraints, demand_gain, direct_pairs, extend_guided,
-                            pick_extension)
+                            initial_route_set, pick_extension)
 
 #   5 --- 0 --- 1 --- 2 --- 3 --- 4        (all links 1 minute)
 #   |_________________|                     (5-2 is a link too)
@@ -106,6 +106,24 @@ class DemandGainTest(unittest.TestCase):
         a = extend_guided(ROUTE, self.net, 6, random.Random(7), c, self.direct)
         b = extend_guided(ROUTE, self.net, 6, random.Random(7), c, self.direct)
         self.assertEqual(a, b)
+
+
+class RestrictInitTest(unittest.TestCase):
+    """restrict_init only matters for demand-mode initialisation."""
+
+    def setUp(self):
+        self.net = grid_instance(4, 4, seed=0)
+
+    def init(self, operators, restrict, seed):
+        c = RouteConstraints(4, 4, 6, operators, restrict_init=restrict)
+        return initial_route_set(self.net, c, random.Random(seed))
+
+    def test_no_effect_in_random_mode(self):
+        for seed in range(5):
+            self.assertEqual(self.init("random", True, seed), self.init("random", False, seed))
+
+    def test_changes_demand_mode_initialisation(self):
+        self.assertTrue(any(self.init("demand", True, s) != self.init("demand", False, s) for s in range(10)))
 
 
 class NetworkHelpersTest(unittest.TestCase):

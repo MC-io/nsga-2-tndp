@@ -45,6 +45,7 @@ class NSGA2Config:
     guided_init_prob: float = 0.5       # share of demand-guided routes at init
     operators: str = "demand"           # stop selection when routes grow: "demand" or "random"
     p_random: float = 0.2               # demand mode: share of uniform (unguided) stop picks
+    restrict_init: bool = False         # demand mode: init only from OD pairs with valid-length paths
     mutation_weights: dict[str, float] = field(default_factory=dict)
     workers: int = 1                    # processes evaluating offspring; 0 = all CPU cores
     verbose: bool = True
@@ -185,7 +186,7 @@ class NSGA2:
         self.cfg = cfg
         self.rng = random.Random(cfg.seed)
         self.cons = RouteConstraints(cfg.n_routes, cfg.min_route_len, cfg.max_route_len,
-                                     cfg.operators, cfg.p_random)
+                                     cfg.operators, cfg.p_random, cfg.restrict_init)
         self._cache: dict = {}
         self._pool = None
         self._workers = 1

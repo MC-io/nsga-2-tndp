@@ -53,6 +53,9 @@ def parse_args():
                     "(random = the original operators)")
     tn.add_argument("--p-random", type=float, default=0.2,
                     help="demand operators: probability of a uniform stop pick instead of a gain-weighted one")
+    tn.add_argument("--restrict-init", action="store_true",
+                    help="demand operators: draw initial demand-guided routes only from OD pairs whose "
+                    "shortest path already has min-len..max-len stops (off by default; hurts Mumford3)")
 
     p.add_argument("--out", default="results", help="output directory")
     p.add_argument("--quiet", action="store_true")
@@ -103,11 +106,14 @@ def main():
     if a.seed is None:
         a.seed = random.SystemRandom().randrange(1_000_000)
     print(f"seed: {a.seed}  (rerun with --seed {a.seed} to reproduce)")
-    print(f"operators: {a.operators}" + (f" (p_random {a.p_random})" if a.operators == "demand" else ""))
+    print(f"operators: {a.operators}" + (f" (p_random {a.p_random}"
+                                         + (", restricted init" if a.restrict_init else "") + ")"
+                                         if a.operators == "demand" else ""))
 
     cfg = NSGA2Config(pop_size=a.pop, generations=a.gens, crossover_prob=a.pc, mutation_prob=a.pm,
                       seed=a.seed, n_routes=a.routes, min_route_len=a.min_len, max_route_len=a.max_len,
                       transfer_penalty=a.transfer_penalty, operators=a.operators, p_random=a.p_random,
+                      restrict_init=a.restrict_init,
                       workers=a.workers, verbose=not a.quiet)
     try:
         algo = NSGA2(net, cfg)

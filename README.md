@@ -31,7 +31,7 @@ Benchmark instances (Mandl, Mumford0-3) are ready to use in `data/`; see
 | NSGA-II | `--pop`, `--gens`, `--pc`, `--pm`, `--seed` |
 | Speed | `--workers N` evaluates offspring in N processes (`0` = all cores); same results as `1`. Worth it from ~100 nodes up. |
 | TNDP | `--routes` (number of routes), `--min-len`/`--max-len` (stops per route), `--transfer-penalty` (minutes) |
-| Operators | `--operators demand` (default) adds stops to routes by demand gain, `--operators random` uniformly at random (the original operators, bit-identical to earlier results); `--p-random` (default 0.2) = share of uniform picks in demand mode |
+| Operators | `--operators demand` (default) adds stops to routes by demand gain, `--operators random` uniformly at random (the original operators, bit-identical to earlier results); `--p-random` (default 0.2) = share of uniform picks in demand mode; `--restrict-init` = demand-mode initialisation only from OD pairs whose shortest path already has a valid number of stops (off by default) |
 
 ## Model
 
@@ -54,7 +54,7 @@ Reported per solution: d0/d1/d2/d_un = % of demand with 0/1/2/more-or-unserved t
 
 | Step | What it does |
 |---|---|
-| Initialisation | 50% demand-guided routes (shortest path of an OD pair sampled ∝ demand; in demand mode only pairs whose path already has `min_len`–`max_len` stops), 50% random walks started from already-covered nodes on the frontier → connected sets with spread coverage. |
+| Initialisation | 50% demand-guided routes (shortest path of an OD pair sampled ∝ demand; with `--restrict-init` in demand mode, only pairs whose path already has `min_len`–`max_len` stops; off by default because it hurts Mumford3), 50% random walks started from already-covered nodes on the frontier → connected sets with spread coverage. |
 | Stop selection | Wherever a route is lengthened at a terminal (padding short routes at init and in replace route, grow mutation, repair): `demand` mode samples the new stop ∝ its *demand gain* (+ ε), the demand between it and the route's stops that no other route serves directly; with probability `p_random` it picks uniformly. `random` mode always picks uniformly. See `docs/demand_guided_operators.md`. |
 | Selection | Binary tournament on (rank, crowding distance). |
 | Crossover | Mumford (2013): child alternately takes a route from each parent, choosing the one that shares a stop with the child and adds the largest proportion of uncovered stops. Two children (A-first, B-first). |
