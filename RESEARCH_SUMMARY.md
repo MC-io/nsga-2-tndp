@@ -26,6 +26,7 @@ passenger cost against operator cost, using NSGA-II (Deb et al., 2002).
 - **Objectives** (both minimised, following Mumford 2013):
   - **ATT**: demand-weighted average passenger travel time, in-vehicle time plus 5 minutes per transfer.
   - **TRT**: sum of the one-way travel times of all routes, a proxy for operator cost.
+  - **f3** (optional, `--objectives att,trt,equity`): equity, the population-weighted Theil index of zone accessibility A_z = Σ_k O_k exp(−β τ_zk), with a guard that mean accessibility stays ≥ 0.9 × that of a reference network. See `docs/equity_objective.md`.
 - **Constraints**:
   - every route has between `min_len` and `max_len` stops;
   - every node is covered;
@@ -111,6 +112,7 @@ Full details, sources and definitions: `docs/mandl_verification.md`. To re-run t
     - An earlier 3-seed indication that unrestricted demand mode beats random by 3% HV did not hold at 10 seeds.
     - Best over 10 seeds: random 29.877 (3560) and 2717 (32.484); demand 29.974 (3899) and 2721 (31.906). Both beat Mumford 2013 Table IV at both ends at 1/8 of its budget, but stay behind John et al. 2014 (29.50; 2301).
   - **Interpretation**: random padding was not what kept routes at `min_len`. In every variant the longer routes are the ones carrying more exclusive direct demand, so selection already keeps long routes where they pay. Over 10 random-mode seeds, 86% of front routes and 30% of best-passenger routes sit at `min_len`; the earlier "93%" came from a single front lying mostly near the operator end.
+- **Equity objective f3** (`docs/equity_objective.md`, Mandl 10 seeds × 300 gens; Mumford0 10 seeds × 1000 gens): f3 conflicts with ATT at fixed TRT (within-band ρ −0.49 to −0.97) and with TRT (ρ −0.71 to −0.83). The 3-objective search finds 31% (Mandl) / 58% (Mumford0) lower f3 at matched ATT, at about 2% loss of 2-D HV, but mostly by spending TRT. Low f3 is reached by levelling down the best-served zones (mean accessibility at the 0.9 guard floor, worst-served 20% 0–2% worse than the reference); the guard removes the operator end of the front. β changes f3's scale, not the ranking (Spearman ≥ 0.98). On Mumford0 f3 is not converged at 1000 generations.
 
 ## 6. Performance work
 

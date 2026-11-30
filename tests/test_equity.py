@@ -1,0 +1,218 @@
+"""Unit tests for the equity objective (tndp.equity) and the 3-D hypervolume.
+
+Run from the repository root:  python -m unittest discover tests
+"""
+
+import itertools
+import math
+import random
+import unittest
+
+import numpy as np
+
+from tndp.equity import (accessibility, default_beta, make_spec, median_street_time, theil,
+                         worst_served, zone_weights)
+from tndp.evaluation import evaluate
+from tndp.network import TransitNetwork, grid_instance
+from tndp.nsga2 import hypervolume_2d, hypervolume_3d, normalise
+
+LN2 = math.log(2.0)
+
+#   0 --1-- 1 --1-- 2         (link times 1 minute)
+#
+# Demand chosen so that every zone has population 4:
+#   p = row sums    = (4, 4, 4)
+#   O = column sums = (4, 2, 6)
+EDGES3 = {(0, 1): 1.0, (1, 2): 1.0}
+D3 = np.array([[0, 2, 2],
+               [0, 0, 4],
+               [4, 0, 0]], dtype=float)
+ONE_ROUTE = [[0, 1, 2]]
+TWO_ROUTES = [[0, 1], [1, 2]]       # 0 -> 2 needs a transfer: 2 + 5 = 7 minutes
+
+
+def path3() -> TransitNetwork:
+    return TransitNetwork(3, EDGES3, D3)
+
+
+class TheilTest(unittest.TestCase):
+    def test_equal_accessibility_gives_zero(self):
+        for p in (np.array([1.0, 1.0, 1.0]), np.array([5.0, 0.5, 2.0, 7.0])):
+            f3, c, abar = theil(np.full(len(p), 3.7), p)
+            self.assertAlmostEqual(f3, 0.0, places=15)
+            self.assertTrue(np.allclose(c, 0.0))
+            self.assertAlmostEqual(abar, 3.7)
+
+    def test_equal_accessibility_through_evaluate(self):
+        # Two zones, symmetric demand: A_0 = A_1 by symmetry.
+        net = TransitNetwork(2, {(0, 1): 3.0}, np.array([[0, 5.0], [5.0, 0]]))
+        ev = evaluate([[0, 1]], net, 2, 8, 5.0, make_spec(net, guard=0))
+        self.assertAlmostEqual(ev.equity, 0.0, places=15)
+        self.assertEqual(ev.violation, 0.0)
+
+    def test_hand_checked_example(self):
+        # beta = ln 2, so exp(-beta t) = 2^-t.  One route 0-1-2: tau = |i - j|.
+        #   A_0 = O_1/2 + O_2/4 = 1 + 1.5 = 2.5
+        #   A_1 = O_0/2 + O_2/2 = 2 + 3   = 5
+        #   A_2 = O_0/4 + O_1/2 = 1 + 1   = 2
+        #   Abar = 9.5 / 3;  f3 = (1/3) sum x ln x, x = A / Abar
+        net = path3()
+        ev = evaluate(ONE_ROUTE, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0))
+        x = np.array([2.5, 5.0, 2.0]) / (9.5 / 3)
+        self.assertAlmostEqual(ev.abar, 9.5 / 3, places=12)
+        self.assertAlmostEqual(ev.equity, float((x * np.log(x)).sum() / 3), places=12)
+        self.assertAlmostEqual(ev.equity, 0.0814479377, places=9)
+        # worst-served 20% of 12 people = 2.4 people, all in zone 2 (A = 2)
+        self.assertAlmostEqual(ev.worst20, 2.0, places=12)
+
+    def test_transfer_penalty_enters_travel_time(self):
+        # Routes 0-1 and 1-2: 0 <-> 2 is 1 + 1 + 5 = 7 minutes.
+        net = path3()
+        ev = evaluate(TWO_ROUTES, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0))
+        A = np.array([2 / 2 + 6 / 2 ** 7, 4 / 2 + 6 / 2, 4 / 2 ** 7 + 2 / 2])
+        self.assertAlmostEqual(ev.abar, A.mean(), places=12)
+        self.assertAlmostEqual(ev.equity, 0.289771680021601, places=12)
+
+    def test_unreachable_pairs_contribute_zero(self):
+        # Route 0-1 only: node 2 is not served (infeasible), so A_0 = O_1/2 and
+        # A_2 = 0 (no transit connection at all).
+        net = path3()
+        ev = evaluate([[0, 1]], net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0))
+        self.assertGreater(ev.violation, 0.0)
+        p, opp = zone_weights(net)
+        time = np.array([[0, 1, np.inf], [1, 0, np.inf], [np.inf, np.inf, 0]])
+        acc = accessibility(time, opp, LN2)
+        self.assertTrue(np.allclose(acc, [1.0, 2.0, 0.0]))
+        self.assertAlmostEqual(ev.equity, theil(acc, p)[0], places=12)
+        self.assertTrue(math.isfinite(ev.equity))
+
+    def test_contributions_sum_to_f3(self):
+        rng = np.random.default_rng(3)
+        for _ in range(20):
+            n = int(rng.integers(2, 12))
+            acc, p = rng.uniform(0.1, 50, n), rng.uniform(0, 10, n)
+            f3, c, _ = theil(acc, p)
+            self.assertAlmostEqual(float(c.sum()), f3, places=12)
+            self.assertGreaterEqual(f3, -1e-15)      # Theil index is non-negative
+        net = grid_instance(4, 4, seed=2)
+        spec = make_spec(net, guard=0)
+        routes = [net.shortest_path(s, t) for s, t in ((0, 15), (3, 12), (1, 13), (4, 7), (2, 14), (8, 11))]
+        ev = evaluate(routes, net, 2, 8, 5.0, spec)
+        self.assertEqual(len(ev.equity_contrib), net.n)
+        self.assertAlmostEqual(float(ev.equity_contrib.sum()), ev.equity, places=12)
+
+    def test_worst_served_splits_the_boundary_zone(self):
+        acc, p = np.array([3.0, 1.0, 2.0]), np.array([3.0, 1.0, 1.0])   # P = 5
+        self.assertAlmostEqual(worst_served(acc, p, 0.2), 1.0)          # 1 person, zone A=1
+        self.assertAlmostEqual(worst_served(acc, p, 0.3), (1 * 1 + 0.5 * 2) / 1.5)
+        self.assertAlmostEqual(worst_served(acc, p, 1.0), float(p @ acc / p.sum()))
+
+
+class BetaTest(unittest.TestCase):
+    def test_median_and_beta(self):
+        # Pairs with demand: (0,1) t=1 w=2, (1,2) t=1 w=4, (0,2) t=2 w=2, (2,0) t=2 w=4.
+        # Pairs with t <= 1 carry 6 of 12 -> median 1.
+        net = path3()
+        self.assertEqual(median_street_time(net), 1.0)
+        self.assertAlmostEqual(default_beta(net), LN2)
+        self.assertAlmostEqual(make_spec(net, guard=0).beta, LN2)
+        self.assertEqual(make_spec(net, beta=0.3, guard=0).beta, 0.3)
+
+    def test_median_weighting(self):
+        # Heavier demand on the long pair moves the median to 2.
+        D = D3.copy()
+        D[2, 0] = 20
+        self.assertEqual(median_street_time(TransitNetwork(3, EDGES3, D)), 2.0)
+
+
+class GuardTest(unittest.TestCase):
+    def setUp(self):
+        self.net = path3()
+        self.abar_one = 9.5 / 3                                   # ONE_ROUTE, beta = ln 2
+        self.abar_two = (2 / 2 + 6 / 2 ** 7 + 5 + 4 / 2 ** 7 + 2 / 2) / 3   # TWO_ROUTES
+
+    def ev(self, routes, guard, ref=ONE_ROUTE):
+        return evaluate(routes, self.net, 2, 8, 5.0, make_spec(self.net, LN2, guard, ref))
+
+    def test_reference_itself_is_feasible(self):
+        for guard in (0.8, 0.9, 1.0):
+            e = self.ev(ONE_ROUTE, guard)
+            self.assertEqual(e.guard_shortfall, 0.0)
+            self.assertEqual(e.violation, 0.0)
+
+    def test_guard_triggers(self):
+        self.assertLess(self.abar_two, 0.9 * self.abar_one)       # 2.359 < 2.85
+        base = evaluate(TWO_ROUTES, self.net, 2, 8, 5.0)
+        self.assertEqual(base.violation, 0.0)                      # feasible without f3
+        e = self.ev(TWO_ROUTES, 0.9)
+        floor = 0.9 * self.abar_one
+        self.assertAlmostEqual(e.guard_shortfall, (floor - self.abar_two) / floor, places=12)
+        self.assertAlmostEqual(e.violation, base.violation + e.guard_shortfall, places=15)
+        self.assertGreater(e.violation, 0.0)
+
+    def test_guard_threshold(self):
+        ratio = self.abar_two / self.abar_one                      # about 0.745
+        self.assertEqual(self.ev(TWO_ROUTES, ratio - 1e-9).guard_shortfall, 0.0)
+        self.assertGreater(self.ev(TWO_ROUTES, ratio + 1e-6).guard_shortfall, 0.0)
+
+    def test_guard_off(self):
+        e = self.ev(TWO_ROUTES, 0.0, ref=None)
+        self.assertEqual(e.guard_shortfall, 0.0)
+        self.assertEqual(e.violation, 0.0)
+        with self.assertRaises(ValueError):
+            make_spec(self.net, LN2, 0.9, None)                  # guard on but no reference
+
+    def test_two_objective_mode_unchanged(self):
+        e2 = evaluate(TWO_ROUTES, self.net, 2, 8, 5.0)
+        e3 = self.ev(TWO_ROUTES, 0.9)
+        self.assertIsNone(e2.equity)
+        self.assertEqual(e2.objectives, (e2.att, e2.trt))
+        self.assertEqual(e3.objectives, (e2.att, e2.trt, e3.equity))
+        self.assertEqual((e3.att, e3.trt, e3.d0, e3.d1), (e2.att, e2.trt, e2.d0, e2.d1))
+
+
+def brute_force_hv(points, ref):
+    """Exact HV on the grid of all distinct coordinates: a grid cell is dominated
+    iff some point is <= its lower corner in every objective."""
+    axes = [sorted({p[m] for p in points if all(x < r for x, r in zip(p, ref))} | {ref[m]})
+            for m in range(len(ref))]
+    hv = 0.0
+    for cell in itertools.product(*[range(len(a) - 1) for a in axes]):
+        lo = [axes[m][i] for m, i in enumerate(cell)]
+        if any(all(p[m] <= lo[m] for m in range(len(ref))) for p in points):
+            hv += math.prod(axes[m][i + 1] - axes[m][i] for m, i in enumerate(cell))
+    return hv
+
+
+class Hypervolume3DTest(unittest.TestCase):
+    def test_against_brute_force(self):
+        rng = random.Random(7)
+        ref = (1.0, 1.0, 1.0)
+        for trial in range(300):
+            n = rng.randint(1, 9)
+            if trial % 3 == 0:      # coarse grid: many ties
+                pts = [tuple(rng.randint(0, 4) / 4 for _ in range(3)) for _ in range(n)]
+            else:
+                pts = [tuple(rng.uniform(-0.2, 1.1) for _ in range(3)) for _ in range(n)]
+            self.assertAlmostEqual(hypervolume_3d(pts, ref), brute_force_hv(pts, ref), places=12,
+                                   msg=str(pts))
+
+    def test_simple_cases(self):
+        self.assertEqual(hypervolume_3d([], (1, 1, 1)), 0.0)
+        self.assertAlmostEqual(hypervolume_3d([(0.5, 0.5, 0.5)], (1, 1, 1)), 0.125)
+        self.assertEqual(hypervolume_3d([(1.0, 0.0, 0.0)], (1, 1, 1)), 0.0)   # on the boundary
+        # All at the same third objective: 2-D HV times the remaining depth.
+        pts = [(0.1, 0.6, 0.3), (0.4, 0.2, 0.3), (0.7, 0.1, 0.3)]
+        self.assertAlmostEqual(hypervolume_3d(pts, (1, 1, 1)),
+                               hypervolume_2d([p[:2] for p in pts], (1, 1)) * 0.7)
+        # A dominated point adds nothing.
+        self.assertAlmostEqual(hypervolume_3d(pts + [(0.5, 0.7, 0.9)], (1, 1, 1)),
+                               hypervolume_3d(pts, (1, 1, 1)))
+
+    def test_normalise(self):
+        pts = normalise([(10.0, 63.0, 0.0), (12.0, 100.0, 0.05)], (10.0, 63.0, 0.0), (14.0, 263.0, 0.1))
+        self.assertEqual(pts, [(0.0, 0.0, 0.0), (0.5, 37 / 200, 0.5)])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,145 @@
+"""Equity objective f3: Theil index of accessibility to opportunities across zones.
+
+For a route set R, with tau_zk the passenger trip time from z to k (in-vehicle
+time plus the transfer penalty per transfer, from the passenger assignment):
+
+* population of zone z:      p_z = sum_j d_zj   (outgoing demand, a proxy)
+* opportunities at zone k:   O_k = sum_i d_ik   (attracted demand, a proxy)
+* accessibility of zone z:   A_z = sum_{k != z} O_k exp(-beta tau_zk)
+* population-weighted mean:  Abar = (1/P) sum_z p_z A_z,  P = sum_z p_z
+* f3 = (1/P) sum_z p_z (A_z/Abar) ln(A_z/Abar)     (minimised; f3 >= 0, 0 = equal access)
+
+f3 is the sum of the per-zone contributions c_z = (p_z/P)(A_z/Abar) ln(A_z/Abar);
+zones below the mean contribute negatively.  A pair with no transit connection has
+tau = inf and contributes nothing to A_z (exp(-inf) = 0); x ln x is taken as 0 at
+x = 0.  Zones with p_z = 0 carry no weight.
+
+beta defaults to ln 2 / (demand-weighted median street shortest-path time), so an
+opportunity at the median trip time counts half.
+
+Guard against levelling down: a route set must keep Abar >= guard * Abar(R_ref),
+R_ref being a reference route set (the best-ATT solution of a 2-objective run).
+The relative shortfall is added to the constraint violation.
+
+See docs/equity_objective.md.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+WORST_SHARE = 0.2       # population share of the reported worst-served group
+
+
+@dataclass
+class EquitySpec:
+    """Instance data of the equity objective; picklable for the worker processes."""
+    beta: float
+    population: np.ndarray          # p_z
+    opportunities: np.ndarray       # O_k
+    abar_ref: float | None = None   # Abar of R_ref with this beta; None disables the guard
+    guard: float = 0.9
+
+
+def median_street_time(net) -> float:
+    """Demand-weighted (lower) median of the street shortest-path time over OD pairs
+    with demand: the smallest t such that pairs with time <= t carry >= half the demand."""
+    mask = net.demand > 0
+    t, w = net.dist[mask], net.demand[mask]
+    order = np.argsort(t, kind="stable")
+    cum = np.cumsum(w[order])
+    return float(t[order][np.searchsorted(cum, 0.5 * cum[-1])])
+
+
+def default_beta(net) -> float:
+    return math.log(2.0) / median_street_time(net)
+
+
+def accessibility(time: np.ndarray, opportunities: np.ndarray, beta: float) -> np.ndarray:
+    """A_z = sum_{k != z} O_k exp(-beta tau_zk); unreachable pairs (tau = inf) add 0."""
+    w = np.exp(-beta * np.asarray(time, dtype=float))
+    np.fill_diagonal(w, 0.0)
+    return w @ opportunities
+
+
+def theil(acc: np.ndarray, population: np.ndarray) -> tuple[float, np.ndarray, float]:
+    """Population-weighted Theil index of ``acc``: (f3, per-zone contributions, Abar).
+    The contributions sum to f3.  With Abar = 0 (nothing reachable) f3 is 0."""
+    P = population.sum()
+    abar = float(population @ acc / P)
+    if abar <= 0.0:
+        return 0.0, np.zeros_like(acc, dtype=float), abar
+    x = acc / abar
+    xlnx = np.where(x > 0, x * np.log(np.where(x > 0, x, 1.0)), 0.0)
+    contrib = population / P * xlnx
+    return float(contrib.sum()), contrib, abar
+
+
+def worst_served(acc: np.ndarray, population: np.ndarray, share: float = WORST_SHARE) -> float:
+    """Mean accessibility of the worst-served ``share`` of the population: zones sorted
+    by A_z, population taken from the bottom up to share * P, the boundary zone partly."""
+    order = np.argsort(acc, kind="stable")
+    a, p = acc[order], population[order]
+    target = share * population.sum()
+    before = np.cumsum(p) - p
+    taken = np.clip(target - before, 0.0, p)
+    return float(taken @ a / target)
+
+
+def guard_shortfall(abar: float, spec: EquitySpec) -> float:
+    """max(0, guard * Abar_ref - Abar) / (guard * Abar_ref); 0 when the guard is off."""
+    if spec.abar_ref is None or spec.guard <= 0:
+        return 0.0
+    floor = spec.guard * spec.abar_ref
+    return max(0.0, floor - abar) / floor
+
+
+# ----------------------------------------------------------- instance setup
+def zone_weights(net) -> tuple[np.ndarray, np.ndarray]:
+    """(p, O): outgoing and attracted demand of every node."""
+    return net.demand.sum(axis=1), net.demand.sum(axis=0)
+
+
+def mean_accessibility(routes, net, beta: float, transfer_penalty: float) -> float:
+    from .evaluation import assign_passengers
+    p, opp = zone_weights(net)
+    time, _ = assign_passengers(routes, net, transfer_penalty)
+    return theil(accessibility(time, opp, beta), p)[2]
+
+
+def make_spec(net, beta: float | None = None, guard: float = 0.9, ref_routes=None,
+              transfer_penalty: float = 5.0) -> EquitySpec:
+    """Equity data for ``net``.  Abar_ref is recomputed from ``ref_routes`` with the
+    given beta, so the guard stays consistent when beta is overridden."""
+    if beta is None:
+        beta = default_beta(net)
+    if beta <= 0 or not math.isfinite(beta):
+        raise ValueError(f"beta must be positive, not {beta}")
+    if guard < 0:
+        raise ValueError("guard must be >= 0 (0 disables it)")
+    if guard > 0 and ref_routes is None:
+        raise ValueError("the accessibility guard needs a reference route set (or guard 0)")
+    p, opp = zone_weights(net)
+    abar_ref = mean_accessibility(ref_routes, net, beta, transfer_penalty) if guard > 0 else None
+    return EquitySpec(beta=beta, population=p, opportunities=opp, abar_ref=abar_ref, guard=guard)
+
+
+def load_reference(path) -> dict:
+    """Read a ``data/<name>_equity_ref.json`` file (see tools/equity_experiment.py ref)."""
+    with open(path, encoding="utf-8") as f:
+        ref = json.load(f)
+    if "routes" not in ref.get("ref_solution", {}):
+        raise ValueError(f"{path}: no ref_solution.routes")
+    return ref
+
+
+def default_reference_path(network_path) -> Path:
+    """data/mandl_network.csv -> data/mandl_equity_ref.json"""
+    p = Path(network_path)
+    stem = p.stem[:-len("_network")] if p.stem.endswith("_network") else p.stem
+    return p.with_name(f"{stem}_equity_ref.json")

@@ -31,6 +31,7 @@ Benchmark instances (Mandl, Mumford0-3) are ready to use in `data/`; see
 | NSGA-II | `--pop`, `--gens`, `--pc`, `--pm`, `--seed` |
 | Speed | `--workers N` evaluates offspring in N processes (`0` = all cores); same results as `1`. Worth it from ~100 nodes up. |
 | TNDP | `--routes` (number of routes), `--min-len`/`--max-len` (stops per route), `--transfer-penalty` (minutes) |
+| Equity objective | `--objectives att,trt,equity` adds f3, the Theil index of zone accessibility (default `att,trt`, unchanged); `--beta` (default ln 2 / demand-weighted median street time), `--guard` (default 0.9; mean accessibility must stay ≥ guard × that of the reference route set in `data/<name>_equity_ref.json`, 0 = off), `--equity-ref`. Extra outputs: f3/Abar/worst20 columns, per-zone f3 contributions (`zone_contributions.csv`, `pareto_front.json`) and `equity_tradeoff.png`. See `docs/equity_objective.md`. |
 | Operators | `--operators random` (default) adds stops to routes uniformly at random (the original operators); `--operators demand` by demand gain (an option; no measurable gain on Mandl or Mumford3, see `docs/demand_guided_operators.md`); `--p-random` (default 0.2) = share of uniform picks in demand mode; `--restrict-init` = demand-mode initialisation only from OD pairs whose shortest path already has a valid number of stops (off by default) |
 
 ## Model
@@ -43,10 +44,14 @@ street graph (list of node ids), operated in both directions.
    `transfer_penalty` per transfer. Passengers take their fastest itinerary,
    computed with Dijkstra on a route-expanded graph (`tndp/evaluation.py`).
 2. *TRT* (operator cost): sum of the one-way travel times of all routes.
+3. *f3* (equity, optional): population-weighted Theil index of each zone's
+   accessibility A_z = Σ_k O_k exp(-β τ_zk), with τ the passenger travel times
+   (`tndp/equity.py`, `docs/equity_objective.md`).
 
 **Constraints**: route length within bounds, every node covered, all demand
 reachable (route set connected), no duplicate routes. Aggregated into one
-violation value and handled with Deb's constrained domination.
+violation value and handled with Deb's constrained domination. With f3, also
+mean accessibility ≥ `--guard` × that of a reference route set (no levelling down).
 
 Reported per solution: d0/d1/d2/d_un = % of demand with 0/1/2/more-or-unserved transfers.
 
@@ -67,10 +72,11 @@ Reported per solution: d0/d1/d2/d_un = % of demand with 0/1/2/more-or-unserved t
 ```
 tndp/network.py     graph + demand, loaders, shortest paths, synthetic grid city
 tndp/evaluation.py  passenger assignment, objectives, constraints
+tndp/equity.py      equity objective f3 (accessibility, Theil index, guard)
 tndp/operators.py   init, crossover, mutations, repair
 tndp/nsga2.py       NSGA-II core
 tndp/plots.py       matplotlib figures
 main.py             CLI
-tools/              data conversion, Mandl verification, operator comparison experiment
+tools/              data conversion, Mandl verification, operator / convergence / equity experiments
 tests/              unit tests: python -m unittest discover tests
 ```

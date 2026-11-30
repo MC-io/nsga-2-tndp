@@ -6,13 +6,16 @@ Objectives (both minimised), following Mumford (2013):
   plus a fixed penalty for every transfer.
 * f2 - operator cost: total route time (TRT), the sum of the one-way travel
   times of all routes.
+* f3 (optional, only with an :class:`~tndp.equity.EquitySpec`) - equity: Theil
+  index of the accessibility of the zones, see :mod:`tndp.equity`.
 
 Constraints (aggregated into a single violation value, 0 = feasible):
 
 * every route has between ``min_len`` and ``max_len`` stops,
 * every node of the street network is served by at least one route,
 * all OD demand can be satisfied (the route set is connected),
-* no two routes are identical.
+* no two routes are identical,
+* (with f3 only) mean accessibility >= guard x that of a reference route set.
 
 Passenger assignment
 --------------------
@@ -37,10 +40,12 @@ reference implementation (:func:`_assign_python`).  Both give the same result.
 from __future__ import annotations
 
 import heapq
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
 
+from .equity import EquitySpec, accessibility, guard_shortfall, theil, worst_served
 from .network import INF, TransitNetwork
 
 try:
@@ -66,10 +71,18 @@ class Evaluation:
     unserved: float = 0.0       # % of demand that cannot be served at all
     uncovered_nodes: int = 0
     details: dict = field(default_factory=dict)
+    # --- equity objective, only set when evaluated with an EquitySpec
+    equity: float | None = None             # f3: Theil index of accessibility
+    abar: float = math.nan                  # population-weighted mean accessibility
+    worst20: float = math.nan               # mean accessibility of the worst-served 20% of population
+    guard_shortfall: float = 0.0            # part of `violation` due to the accessibility guard
+    equity_contrib: np.ndarray | None = None    # per-zone contributions c_z, sum = f3
 
     @property
-    def objectives(self) -> tuple[float, float]:
-        return (self.att, self.trt)
+    def objectives(self) -> tuple[float, ...]:
+        if self.equity is None:
+            return (self.att, self.trt)
+        return (self.att, self.trt, self.equity)
 
 
 def assign_passengers(routes: list[list[int]], net: TransitNetwork, transfer_penalty: float):
@@ -204,7 +217,7 @@ def canonical_route(route) -> tuple[int, ...]:
 
 
 def evaluate(routes: list[list[int]], net: TransitNetwork, min_len: int, max_len: int,
-             transfer_penalty: float) -> Evaluation:
+             transfer_penalty: float, equity: EquitySpec | None = None) -> Evaluation:
     D = net.demand
     total = net.total_demand
 
@@ -234,7 +247,16 @@ def evaluate(routes: list[list[int]], net: TransitNetwork, min_len: int, max_len
                  + (unserved / total if total > 0 else 0.0)
                  + len_viol / max(1, max_len)
                  + duplicates)
-    return Evaluation(att=att, trt=trt, violation=violation,
-                      d0=d0, d1=d1, d2=d2, d_un=max(0.0, 100.0 - d0 - d1 - d2),
-                      unserved=100.0 * unserved / total if total > 0 else 0.0,
-                      uncovered_nodes=uncovered)
+    ev = Evaluation(att=att, trt=trt, violation=violation,
+                    d0=d0, d1=d1, d2=d2, d_un=max(0.0, 100.0 - d0 - d1 - d2),
+                    unserved=100.0 * unserved / total if total > 0 else 0.0,
+                    uncovered_nodes=uncovered)
+
+    # ---- equity (f3) and the accessibility guard
+    if equity is not None:
+        acc = accessibility(time, equity.opportunities, equity.beta)
+        ev.equity, ev.equity_contrib, ev.abar = theil(acc, equity.population)
+        ev.worst20 = worst_served(acc, equity.population)
+        ev.guard_shortfall = guard_shortfall(ev.abar, equity)
+        ev.violation += ev.guard_shortfall
+    return ev

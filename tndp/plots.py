@@ -1,4 +1,5 @@
-"""Matplotlib figures: Pareto front, convergence and route maps.
+"""Matplotlib figures: Pareto front, convergence, route maps and (with the equity
+objective) the ATT-equity trade-off.
 
 Colours follow a fixed, colour-blind-checked categorical order; route i always
 gets slot i.  Beyond 8 routes the colours repeat with a different line style
@@ -28,6 +29,7 @@ GRID = "#e1e0d9"
 AXIS = "#c3c2b7"
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 STYLES = ["-", "--", ":"]
+SEQ_BLUE = ["#86b6ef", "#5598e7", "#2a78d6", "#1c5cab", "#104281", "#0d366b"]   # light -> dark
 
 plt.rcParams.update({
     "figure.facecolor": SURFACE, "axes.facecolor": SURFACE, "savefig.facecolor": SURFACE,
@@ -45,21 +47,28 @@ def _route_style(i: int) -> dict:
     return {"color": SERIES[i % len(SERIES)], "linestyle": STYLES[(i // len(SERIES)) % len(STYLES)]}
 
 
+def best_for_operator(front):
+    """Lowest TRT (ties: lowest ATT); the last point of a 2-objective front sorted by ATT."""
+    return min(front, key=lambda i: (i.ev.trt, i.ev.att))
+
+
 # ---------------------------------------------------------------- Pareto front
 def plot_pareto_front(front, path: Path) -> None:
     trt = [i.ev.trt for i in front]
     att = [i.ev.att for i in front]
+    three = front[0].ev.equity is not None      # the ATT-TRT projection of a 3-D front is not a curve
     fig, ax = plt.subplots(figsize=(6.4, 4.6))
-    ax.plot(trt, att, "-", color=SERIES[0], lw=1.5, zorder=2)
+    if not three:
+        ax.plot(trt, att, "-", color=SERIES[0], lw=1.5, zorder=2)
     ax.plot(trt, att, "o", color=SERIES[0], ms=5, mec=SURFACE, mew=1.2, zorder=3)
     for ind, text, ha, dx, dy in ((front[0], "Best for passengers", "left", 10, 6),
-                                  (front[-1], "Best for operator", "left", 10, 6)):
+                                  (best_for_operator(front), "Best for operator", "left", 10, 6)):
         ax.annotate(f"{text}\nATT {ind.ev.att:.2f} · TRT {ind.ev.trt:.0f}",
                     (ind.ev.trt, ind.ev.att), xytext=(dx, dy), textcoords="offset points",
                     ha=ha, va="bottom", fontsize=8, color=INK_2)
     ax.set_xlabel("Operator cost: total route time (TRT)")
     ax.set_ylabel("Passenger cost: average travel time (ATT)")
-    ax.set_title(f"Pareto front · {len(front)} route sets", pad=10)
+    ax.set_title(f"Pareto front · {len(front)} route sets" + (" (ATT-TRT projection)" if three else ""), pad=10)
     ax.margins(x=0.12, y=0.12)
     fig.tight_layout()
     fig.savefig(path, dpi=160)
@@ -180,7 +189,7 @@ def _draw_network(ax, net: TransitNetwork, routes, pos: np.ndarray, title: str) 
 
 def plot_route_maps(net: TransitNetwork, front, path: Path) -> None:
     pos = node_positions(net)
-    picks = [("Best for passengers", front[0]), ("Best for operator", front[-1])]
+    picks = [("Best for passengers", front[0]), ("Best for operator", best_for_operator(front))]
     fig, axes = plt.subplots(1, 2, figsize=(12, 7.2))
     many = len(front[0].routes) > MAX_ROUTES_DRAWN
     for ax, (label, ind) in zip(axes, picks):
@@ -196,9 +205,48 @@ def plot_route_maps(net: TransitNetwork, front, path: Path) -> None:
     plt.close(fig)
 
 
+# ------------------------------------------------------------ equity trade-off
+def plot_equity_tradeoff(points, path: Path, comparison=None, title: str | None = None,
+                         labels=("ATT, TRT, f3", "ATT, TRT (f3 evaluated afterwards)")) -> None:
+    """ATT against f3 (left) and against the worst-served 20% accessibility (right),
+    coloured by TRT.  ``points`` and ``comparison`` are (att, trt, f3, worst20) tuples;
+    the comparison set is drawn as muted hollow markers behind."""
+    from matplotlib.colors import LinearSegmentedColormap
+
+    cmap = LinearSegmentedColormap.from_list("seq_blue", SEQ_BLUE)
+    pts = np.asarray(points, dtype=float)
+    cmp_ = np.asarray(comparison, dtype=float) if comparison is not None and len(comparison) else None
+    trts = pts[:, 1] if cmp_ is None else np.concatenate([pts[:, 1], cmp_[:, 1]])
+    norm = plt.Normalize(trts.min(), trts.max())
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.6))
+    panels = [(2, "Equity f3: Theil index of accessibility (lower is fairer)"),
+              (3, "Mean accessibility of the worst-served 20% (higher is better)")]
+    for ax, (col, ylabel) in zip(axes, panels):
+        if cmp_ is not None:
+            ax.scatter(cmp_[:, 0], cmp_[:, col], s=22, facecolors="none", edgecolors=MUTED,
+                       linewidths=0.8, zorder=2, label=labels[1])
+        sc = ax.scatter(pts[:, 0], pts[:, col], c=pts[:, 1], cmap=cmap, norm=norm, s=30,
+                        edgecolors=SURFACE, linewidths=0.8, zorder=3, label=labels[0])
+        ax.set_xlabel("Passenger cost: average travel time (ATT)")
+        ax.set_ylabel(ylabel)
+        ax.margins(x=0.05, y=0.08)
+    if cmp_ is not None:
+        axes[0].legend(loc="upper right", handletextpad=0.3)
+    cb = fig.colorbar(sc, ax=axes, shrink=0.9, pad=0.02)
+    cb.set_label("Operator cost: total route time (TRT)", color=INK_2, fontsize=9)
+    cb.outline.set_visible(False)
+    cb.ax.tick_params(labelsize=8, color=MUTED, labelcolor=INK_2)
+    axes[0].set_title(title or f"ATT-equity trade-off · {len(pts)} route sets", pad=10)
+    fig.savefig(path, dpi=160, bbox_inches="tight")
+    plt.close(fig)
+
+
 def save_all_plots(out: Path, net: TransitNetwork, front, history) -> list[Path]:
     paths = [out / "pareto_front.png", out / "convergence.png", out / "route_maps.png"]
     plot_pareto_front(front, paths[0])
     plot_convergence(history, paths[1])
     plot_route_maps(net, front, paths[2])
+    if front[0].ev.equity is not None:
+        paths.append(out / "equity_tradeoff.png")
+        plot_equity_tradeoff([(i.ev.att, i.ev.trt, i.ev.equity, i.ev.worst20) for i in front], paths[-1])
     return paths
