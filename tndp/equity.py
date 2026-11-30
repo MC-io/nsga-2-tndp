@@ -1,6 +1,8 @@
 """Equity objective f3: inequality of accessibility to opportunities across zones.
 
-Four measures (``EquitySpec.measure``; ``MEASURES`` says which are maximised):
+Four measures (``EquitySpec.measure``; ``MEASURES`` says which are maximised).
+``worst20`` is the default (the adopted equity objective, docs/equity_objective.md
+section 9); the other three are options:
 
 * ``theil`` (minimised): the population-weighted Theil T index of A_z, below;
 * ``log`` (maximised): f3_log = (1/P) sum_z p_z ln(A_z), the log of Atkinson's
@@ -14,13 +16,15 @@ Four measures (``EquitySpec.measure``; ``MEASURES`` says which are maximised):
   aversion 2 (EDE_2 = P / f3_atk2, the population-weighted harmonic mean of A_z).
   Per-zone contributions p_z / A_z sum to it; raising any populated zone's A_z
   lowers it, and low-access zones weigh most.  A populated zone with A_z = 0 gives +inf.
-* ``worst20`` (maximised): mean accessibility of the worst-served 20% of the
-  population (see :func:`worst_served`); contributions taken_z * A_z / (0.2 P),
-  taken_z the population of z inside the group, sum to it.  Raising any A_z never
-  lowers it; only the zones in (or entering) the worst group move it.
+* ``worst20`` (maximised, default): mean accessibility of the worst-served share q
+  of the population (``EquitySpec.worst_q``, default 0.2; see :func:`worst_served`);
+  contributions taken_z * A_z / (q P), taken_z the population of z inside the group,
+  sum to it.  Raising any A_z never lowers it; only the zones in (or entering) the
+  worst group move it.
 
-All four measures, Abar and worst20 are computed for every solution; the measure only
-decides which one is the third objective.
+All four measures, Abar and worst20 (always at q = 0.2, so it stays comparable across
+runs) are computed for every solution; the measure only decides which one is the
+third objective.
 
 For a route set R, with tau_zk the passenger trip time from z to k (in-vehicle
 time plus the transfer penalty per transfer, from the passenger assignment):
@@ -67,7 +71,8 @@ class EquitySpec:
     opportunities: np.ndarray       # O_k
     abar_ref: float | None = None   # Abar of R_ref with this beta; None disables the guard
     guard: float = 0.9
-    measure: str = "theil"          # a key of MEASURES
+    measure: str = "worst20"        # a key of MEASURES
+    worst_q: float = WORST_SHARE    # population share of the worst20 objective
 
     @property
     def maximise(self) -> bool:
@@ -176,15 +181,19 @@ def mean_accessibility(routes, net, beta: float, transfer_penalty: float) -> flo
 
 
 def make_spec(net, beta: float | None = None, guard: float = 0.9, ref_routes=None,
-              transfer_penalty: float = 5.0, measure: str = "theil") -> EquitySpec:
+              transfer_penalty: float = 5.0, measure: str = "worst20",
+              worst_q: float = WORST_SHARE) -> EquitySpec:
     """Equity data for ``net``.  Abar_ref is recomputed from ``ref_routes`` with the
-    given beta, so the guard stays consistent when beta is overridden."""
+    given beta, so the guard stays consistent when beta is overridden.  ``worst_q`` is
+    the population share of the worst20 objective (ignored by the other measures)."""
     if beta is None:
         beta = default_beta(net)
     if beta <= 0 or not math.isfinite(beta):
         raise ValueError(f"beta must be positive, not {beta}")
     if measure not in MEASURES:
         raise ValueError(f"equity measure must be one of {', '.join(MEASURES)}, not {measure!r}")
+    if not 0.0 < worst_q <= 1.0:
+        raise ValueError(f"worst_q must be in (0, 1], not {worst_q}")
     if guard < 0:
         raise ValueError("guard must be >= 0 (0 disables it)")
     if guard > 0 and ref_routes is None:
@@ -192,7 +201,7 @@ def make_spec(net, beta: float | None = None, guard: float = 0.9, ref_routes=Non
     p, opp = zone_weights(net)
     abar_ref = mean_accessibility(ref_routes, net, beta, transfer_penalty) if guard > 0 else None
     return EquitySpec(beta=beta, population=p, opportunities=opp, abar_ref=abar_ref, guard=guard,
-                      measure=measure)
+                      measure=measure, worst_q=worst_q)
 
 
 def load_reference(path) -> dict:

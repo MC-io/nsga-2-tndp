@@ -22,6 +22,10 @@ Three steps, run from the repo root::
     python tools/equity_experiment.py compare results/equity/mandl --name mandl --baseline 2obj_pop200 \
         --variants 3obj_pop200 3obj_log_pop200 3obj_atk2_pop200 3obj_worst20_pop200
 
+    # worst20 share q (variants 3obj_worst20_q0.1_pop200, ...; q 0.2 is 3obj_worst20_pop200)
+    python tools/equity_experiment.py report-worstq results/equity/mandl --name mandl --seeds 1-3 \
+        --variants 3obj_worst20_q0.1_pop200 3obj_worst20_pop200 3obj_worst20_q0.3_pop200
+
     # f3_log experiment (variants 3obj_log, 3obj_log_pop200, 3obj_pop200, 3obj_log_beta0.5, ...)
     python tools/equity_experiment.py report-log results/equity/mandl --name mandl \
         --plot docs/img/equity_log_tradeoff_mandl.png --plot-compare docs/img/equity_log_vs_theil_mandl.png
@@ -51,8 +55,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from tndp import NSGA2, NSGA2Config, evaluate, load_network  # noqa: E402
-from tndp.equity import (accessibility_upper_bound, default_beta, log_mean, make_spec,  # noqa: E402
-                         median_street_time)
+from tndp.equity import (accessibility, accessibility_upper_bound, default_beta, log_mean,  # noqa: E402
+                         make_spec, median_street_time, worst_served)
+from tndp.evaluation import assign_passengers  # noqa: E402
 from tndp.nsga2 import hypervolume_2d, hypervolume_3d, normalise  # noqa: E402
 
 try:
@@ -61,8 +66,11 @@ except ImportError:  # pragma: no cover
     mannwhitneyu = spearmanr = None
 
 PENALTY = 5.0
-# Fixed 2-D (ATT, TRT) HV reference points of docs/convergence.md.
-HV2_REF = {"mandl": (16.3474, 249.70), "mumford3": (45.4944, 7536.10)}
+Q_GRID = (0.1, 0.2, 0.3)    # worst-served shares scored for every stored route set
+# Fixed 2-D (ATT, TRT) HV reference points (docs/convergence.md; Mumford0: 1.1 x the worst ATT and
+# TRT over the fronts compared in section 7 of docs/equity_objective.md).
+HV2_REF = {"mandl": (16.3474, 249.70), "mumford3": (45.4944, 7536.10),
+           "mumford0": (32.3791, 854.70)}
 # Mumford (2013), IEEE CEC, Table III: best-passenger 6-route Mandl set (1-based ids).
 MUMFORD13_MANDL6_PASSENGER = ["1-2-3-6-15-7-10-11", "12-11-13-14-10-7-15-9", "1-2-5-4-6-8-10-11",
                               "1-2-3-6-8-10-13-11", "1-2-4-12-11-10-14-13", "1-2-5-4-6-8-15-7"]
@@ -77,14 +85,16 @@ def parse_seeds(text: str) -> list[int]:
 
 
 def variant_info(name: str) -> dict:
-    """'3obj_log_pop200' -> {n_obj 3, measure log, scale 1, guard 0, pop 200}.  The guard
-    defaults to 0.9 for Theil and to off for log; pop None = the --pop of the run."""
+    """'3obj_log_pop200' -> {n_obj 3, measure log, scale 1, guard 0, pop 200, q 0.2}.  A bare
+    '3obj' is Theil (the stored runs of sections 4-5 use that name), unlike main.py, whose
+    default is worst20.  The guard defaults to 0.9 for Theil and to off otherwise; _qX sets
+    the worst20 share; pop None = the --pop of the run."""
     base, *mods = name.split("_")
     if base not in ("2obj", "3obj"):
         raise ValueError(f"unknown variant {name!r}")
     if base == "2obj" and any(not m.startswith("pop") for m in mods):
         raise ValueError("2obj takes only a _popN modifier")
-    info = {"n_obj": int(base[0]), "measure": "theil", "scale": 1.0, "guard": None, "pop": None}
+    info = {"n_obj": int(base[0]), "measure": "theil", "scale": 1.0, "guard": None, "pop": None, "q": 0.2}
     for m in mods:
         if m in ("log", "atk2", "worst20"):
             info["measure"] = m
@@ -94,10 +104,14 @@ def variant_info(name: str) -> dict:
             info["guard"] = float(m[5:])
         elif m.startswith("pop"):
             info["pop"] = int(m[3:])
+        elif m.startswith("q"):
+            info["q"] = float(m[1:])
         else:
             raise ValueError(f"unknown modifier {m!r} in {name!r}")
     if info["guard"] is None:
         info["guard"] = 0.9 if info["measure"] == "theil" else 0.0
+    if info["q"] != 0.2 and info["measure"] != "worst20":
+        raise ValueError(f"_q applies only to worst20 variants, not {name!r}")
     return info
 
 
@@ -123,9 +137,9 @@ def load_instance(name: str):
     return net, ref, ref_path
 
 
-def spec_for(net, ref: dict, scale: float, guard: float, measure: str = "theil"):
+def spec_for(net, ref: dict, scale: float, guard: float, measure: str = "theil", q: float = 0.2):
     return make_spec(net, default_beta(net) * scale, guard,
-                     ref["ref_solution"]["routes"] if guard > 0 else None, PENALTY, measure)
+                     ref["ref_solution"]["routes"] if guard > 0 else None, PENALTY, measure, q)
 
 
 def lower_bounds(net) -> tuple[float, float]:
@@ -165,7 +179,7 @@ def cmd_ref(a) -> None:
                       workers=a.workers, verbose=False)
     _, front = NSGA2(net, cfg).run()
     best = front[0]
-    spec = make_spec(net, None, 0.9, best.routes, PENALTY)
+    spec = make_spec(net, None, 0.9, best.routes, PENALTY, "theil")
     ev = evaluate(best.routes, net, a.min_len, a.max_len, PENALTY, spec)
     rec = {
         "instance": a.name,
@@ -193,7 +207,7 @@ def run_one(task: dict) -> str:
     net, ref, _ = load_instance(task["name"])
     info = variant_info(task["variant"])
     n_obj, scale, guard = info["n_obj"], info["scale"], info["guard"]
-    spec = spec_for(net, ref, scale, guard, info["measure"]) if n_obj == 3 else None
+    spec = spec_for(net, ref, scale, guard, info["measure"], info["q"]) if n_obj == 3 else None
     pop = info["pop"] or task["pop"]
     cfg = NSGA2Config(pop_size=pop, generations=task["gens"], seed=task["seed"],
                       n_routes=task["routes"], min_route_len=task["min_len"], max_route_len=task["max_len"],
@@ -206,6 +220,7 @@ def run_one(task: dict) -> str:
         "instance": task["name"], "variant": task["variant"], "seed": task["seed"], "seconds": seconds,
         "config": {k: task[k] for k in ("gens", "routes", "min_len", "max_len")}
                   | {"pop": pop, "objectives": n_obj, "measure": info["measure"] if spec else None,
+                     "worst_q": info["q"] if spec and info["measure"] == "worst20" else None,
                      "beta": spec.beta if spec else None,
                      "guard": guard if spec else None, "abar_ref": spec.abar_ref if spec else None},
         "front": [ev_record(i.ev, i.routes) for i in front],
@@ -261,10 +276,13 @@ class Scorer:
         key = (tuple(sorted(min(tuple(r), tuple(r)[::-1]) for r in routes)), scale, guard)
         if key not in self.memo:
             ev = evaluate(routes, self.net, self.min_len, self.max_len, PENALTY, self.spec(scale, guard))
+            spec = self.spec(scale, guard)
+            acc = accessibility(assign_passengers(routes, self.net, PENALTY)[0], spec.opportunities, spec.beta)
             self.memo[key] = {"att": ev.att, "trt": ev.trt, "f3": ev.equity, "abar": ev.abar,
                               "theil": ev.theil, "f3log": ev.f3_log, "atk2": ev.atk2,
                               "worst20": ev.worst20, "shortfall": ev.guard_shortfall,
-                              "feasible": ev.violation <= 1e-9}
+                              "feasible": ev.violation <= 1e-9,
+                              "worst_q": {q: worst_served(acc, spec.population, q) for q in Q_GRID}}
         return self.memo[key]
 
 
@@ -528,7 +546,7 @@ def cmd_report(a) -> None:
         print(f"2obj guard-feasible points with a same-seed 3obj point at ATT <= {100 * (1 + att_tol):g}% and "
               f"TRT <= {100 * (1 + trt_tol):g}% of theirs: {hits} of {total}; median f3 reduction there "
               f"{100 * red:.1f}%.")
-    ref2, source = HV2_REF.get(a.name), "docs/convergence.md"
+    ref2, source = HV2_REF.get(a.name), "fixed, HV2_REF"
     if ref2 is None:
         ref2 = (round(1.1 * max(p["att"] for p in allP + allQ), 4), round(1.1 * max(p["trt"] for p in allP + allQ), 2))
         source = "1.1 x worst over these fronts"
@@ -760,7 +778,7 @@ def cmd_report_log(a) -> None:
         return hypervolume_3d(normalise([(q["att"], q["trt"], q["theil"]) for q in pts if q["feasible"]],
                                         t3["ideal"], t3["ref"]), (1, 1, 1))
 
-    ref2, src2 = HV2_REF.get(a.name), "docs/convergence.md"
+    ref2, src2 = HV2_REF.get(a.name), "fixed, HV2_REF"
     if ref2 is None:
         ref2 = (round(1.1 * max(q["att"] for q in pooled), 4), round(1.1 * max(q["trt"] for q in pooled), 2))
         src2 = "1.1 x worst over the 2obj and log fronts"
@@ -963,6 +981,14 @@ def cmd_report_log(a) -> None:
 MEASURE_KEY = {"theil": ("theil", 1.0), "log": ("f3log", -1.0), "atk2": ("atk2", 1.0), "worst20": ("worst20", -1.0)}
 
 
+def g_value(p: dict, info: dict) -> float:
+    """A scored point's equity objective of variant ``info`` in minimised form."""
+    if info["measure"] == "worst20":
+        return -p["worst_q"][info["q"]]
+    key, sign = MEASURE_KEY[info["measure"]]
+    return sign * p[key]
+
+
 def cmd_compare(a) -> None:
     """The four comparison metrics for several 3obj variants against a 2obj baseline:
     best-equity network vs R_ref on worst20, conflict with ATT within TRT bands,
@@ -981,7 +1007,7 @@ def cmd_compare(a) -> None:
     rr = score(ref["ref_solution"]["routes"])
     w_ref = rr["worst20"]
     pts_all = [q for v in V for sd in seeds for q in V[v][sd]]
-    ref2, src2 = HV2_REF.get(a.name), "docs/convergence.md"
+    ref2, src2 = HV2_REF.get(a.name), "fixed, HV2_REF"
     if ref2 is None:
         ref2 = (round(1.1 * max(q["att"] for q in pts_all), 4), round(1.1 * max(q["trt"] for q in pts_all), 2))
         src2 = "1.1 x worst over all compared fronts"
@@ -998,14 +1024,13 @@ def cmd_compare(a) -> None:
     print("|---" * 17 + "|")
     for v in a.variants:
         info = variant_info(v)
-        key, sign = MEASURE_KEY[info["measure"]]
         F = V[v]
-        bests = [min(F[sd], key=lambda q: sign * q[key]) for sd in seeds]
+        bests = [min(F[sd], key=lambda q: g_value(q, info)) for sd in seeds]
         lift = [b["worst20"] / w_ref for b in bests]
-        pooled = [dict(q, g=sign * q[key]) for sd in seeds for q in F[sd]]
+        pooled = [dict(q, g=g_value(q, info)) for sd in seeds for q in F[sd]]
         bands = within_band_rho(pooled, trt_edges(pooled, None), "g")
         conflict = sum(r < 0 and pv < 0.05 for _, _, r, pv in bands)
-        nd = [len(nondominated_2d([dict(q, g=sign * q[key]) for q in F[sd]], "att", "g")) for sd in seeds]
+        nd = [len(nondominated_2d([dict(q, g=g_value(q, info)) for q in F[sd]], "att", "g")) for sd in seeds]
         print(f"| {v} | {info['guard']:g} | {med(len(F[sd]) for sd in seeds):.0f} | {med(lift):.3f} "
               f"({min(lift):.3f}–{max(lift):.3f}) | {sum(x > 1.0 for x in lift)} of {len(lift)} | "
               f"{med(b['att'] for b in bests):.3f} | {med(b['trt'] for b in bests):.0f} | "
@@ -1027,6 +1052,65 @@ def cmd_compare(a) -> None:
           "counts bands with rho < 0 at p < 0.05 (six equal-count TRT bands of the pooled points). Trade-off networks: "
           "front points non-dominated in (ATT, g) alone.")
     for v in [a.baseline] + a.variants:
+        secs = [runs[v][sd]["seconds"] for sd in seeds]
+        print(f"- {v}: run time {min(secs):.0f}–{max(secs):.0f} s")
+
+
+def cmd_report_worstq(a) -> None:
+    """Sensitivity of the worst20 objective to its population share q: for each worst20
+    variant, the best-equity network (highest worst-q) against R_ref at q = 0.1, 0.2, 0.3,
+    its cost in ATT and Abar, conflict with ATT, trade-off networks and the ATT-TRT HV cost."""
+    if spearmanr is None:
+        raise SystemExit("the report needs scipy (spearmanr, mannwhitneyu)")
+    net, ref, _ = load_instance(a.name)
+    runs = load_runs(a.folder)
+    wanted = set(parse_seeds(a.seeds))
+    for v in [a.baseline] + a.variants:
+        if v not in runs:
+            raise SystemExit(f"{a.folder}: no {v} runs")
+        if variant_info(v)["measure"] != "worst20" and v != a.baseline:
+            raise SystemExit(f"{v} is not a worst20 variant")
+    cfg = runs[a.variants[0]][min(runs[a.variants[0]])]["config"]
+    score = Scorer(net, ref, cfg["min_len"], cfg["max_len"])
+    seeds = sorted(wanted.intersection(*(set(runs[v]) for v in [a.baseline] + a.variants)))
+    V = {v: scored_fronts(runs, v, seeds, score, 1.0, 0.9) for v in [a.baseline] + a.variants}
+    rr = score(ref["ref_solution"]["routes"])
+    pts_all = [q for v in V for sd in seeds for q in V[v][sd]]
+    ref2 = HV2_REF.get(a.name) or (round(1.1 * max(q["att"] for q in pts_all), 4),
+                                   round(1.1 * max(q["trt"] for q in pts_all), 2))
+    hv2 = {v: [hypervolume_2d([(q["att"], q["trt"]) for q in V[v][sd]], ref2) for sd in seeds] for v in V}
+    base_hv = med(hv2[a.baseline])
+
+    print(f"## {a.name}: worst20 share q, pop {cfg['pop']}, {cfg['gens']} generations, seeds "
+          f"{', '.join(map(str, seeds))}\n")
+    print("R_ref: ATT {:.3f}, TRT {:.0f}, Abar {:.1f}, ".format(rr["att"], rr["trt"], rr["abar"])
+          + ", ".join(f"worst{100 * q:g} {rr['worst_q'][q]:.1f}" for q in Q_GRID)
+          + f". 2-D HV reference {ref2}; baseline {a.baseline} median 2-D HV {base_hv:.1f}.\n")
+    print("| Variant | q | Best-equity network: worst-q / R_ref, median (range) | > R_ref | "
+          + " | ".join(f"its worst{100 * q:g} / R_ref" for q in Q_GRID)
+          + " | its Abar / R_ref | its ATT / R_ref | its TRT | Within-band rho(ATT, -worst-q); bands in conflict "
+          "| Trade-off networks per seed | 2-D HV vs baseline | p |")
+    print("|---" * (11 + len(Q_GRID)) + "|")
+    for v in a.variants:
+        info = variant_info(v)
+        qv, F = info["q"], V[v]
+        bests = [min(F[sd], key=lambda p: g_value(p, info)) for sd in seeds]
+        lift = [b["worst_q"][qv] / rr["worst_q"][qv] for b in bests]
+        pooled = [dict(p, g=g_value(p, info)) for sd in seeds for p in F[sd]]
+        bands = within_band_rho(pooled, trt_edges(pooled, None), "g")
+        conflict = sum(r < 0 and pv < 0.05 for _, _, r, pv in bands)
+        nd = [len(nondominated_2d([dict(p, g=g_value(p, info)) for p in F[sd]], "att", "g")) for sd in seeds]
+        print(f"| {v} | {qv:g} | {med(lift):.3f} ({min(lift):.3f}–{max(lift):.3f}) | "
+              f"{sum(x > 1.0 for x in lift)} of {len(lift)} | "
+              + " | ".join(f"{med(b['worst_q'][q] / rr['worst_q'][q] for b in bests):.3f}" for q in Q_GRID)
+              + f" | {med(b['abar'] / rr['abar'] for b in bests):.3f} | {med(b['att'] / rr['att'] for b in bests):.3f} | "
+              f"{med(b['trt'] for b in bests):.0f} | "
+              f"{min(r for _, _, r, _ in bands):+.2f} to {max(r for _, _, r, _ in bands):+.2f}; "
+              f"{conflict} of {len(bands)} | {med(nd):.0f} ({min(nd)}–{max(nd)}) | "
+              f"{100 * (med(hv2[v]) / base_hv - 1):+.1f}% | {fmt_p(mwu(hv2[a.baseline], hv2[v]))} |")
+    print("\nworst-q / R_ref compares each variant's own measure; the worst10/20/30 columns show how the "
+          "same networks do at the other shares. With 3 seeds the Mann-Whitney p cannot go below 0.1.")
+    for v in a.variants:
         secs = [runs[v][sd]["seconds"] for sd in seeds]
         print(f"- {v}: run time {min(secs):.0f}–{max(secs):.0f} s")
 
@@ -1063,6 +1147,12 @@ def main():
     q.add_argument("--name", required=True)
     q.add_argument("--baseline", default="2obj_pop200", help="2obj variant for the ATT-TRT HV cost")
     q.add_argument("--variants", nargs="+", required=True, help="3obj variants to compare")
+    q = sub.add_parser("report-worstq")
+    q.add_argument("folder")
+    q.add_argument("--name", required=True)
+    q.add_argument("--seeds", default="1-3")
+    q.add_argument("--baseline", default="2obj_pop200", help="2obj variant for the ATT-TRT HV cost")
+    q.add_argument("--variants", nargs="+", required=True, help="worst20 variants, e.g. 3obj_worst20_q0.1_pop200")
     q = sub.add_parser("report-log")
     q.add_argument("folder")
     q.add_argument("--name", required=True)
@@ -1075,7 +1165,7 @@ def main():
     a = p.parse_args()
     sys.stdout.reconfigure(line_buffering=True)
     {"ref": cmd_ref, "run": cmd_run, "report": cmd_report, "report-log": cmd_report_log,
-     "compare": cmd_compare}[a.cmd](a)
+     "compare": cmd_compare, "report-worstq": cmd_report_worstq}[a.cmd](a)
 
 
 if __name__ == "__main__":

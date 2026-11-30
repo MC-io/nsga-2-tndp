@@ -213,6 +213,13 @@ F3_LABELS = {"theil": "Equity f3: Theil index of accessibility (lower is fairer)
              "worst20": "Equity: mean accessibility of the worst-served 20% (higher is better)"}
 
 
+def f3_label(ev) -> str:
+    """Axis label of the optimised equity measure (worst20 with its share q)."""
+    if ev.equity_measure == "worst20":
+        return f"Equity: mean accessibility of the worst-served {100 * ev.worst_q:g}% (higher is better)"
+    return F3_LABELS[ev.equity_measure]
+
+
 def plot_equity_tradeoff(points, path: Path, comparison=None, title: str | None = None,
                          labels=("ATT, TRT, f3", "ATT, TRT (f3 evaluated afterwards)"),
                          f3_label: str = "Equity f3: Theil index of accessibility (lower is fairer)") -> None:
@@ -281,5 +288,5 @@ def save_all_plots(out: Path, net: TransitNetwork, front, history) -> list[Path]
     if front[0].ev.equity is not None:
         paths.append(out / "equity_tradeoff.png")
         plot_equity_tradeoff([(i.ev.att, i.ev.trt, i.ev.equity, i.ev.worst20) for i in front], paths[-1],
-                             f3_label=F3_LABELS[front[0].ev.equity_measure])
+                             f3_label=f3_label(front[0].ev))
     return paths

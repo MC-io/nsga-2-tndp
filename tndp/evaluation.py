@@ -46,7 +46,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .equity import (EquitySpec, accessibility, atkinson2, guard_shortfall, log_mean, theil,
+from .equity import (WORST_SHARE, EquitySpec, accessibility, atkinson2, guard_shortfall, log_mean, theil,
                      worst_served_contrib)
 from .network import INF, TransitNetwork
 
@@ -82,6 +82,7 @@ class Evaluation:
     atk2: float = math.nan                  # sum_z p_z / A_z (Atkinson, aversion 2), reported for every measure
     abar: float = math.nan                  # population-weighted mean accessibility
     worst20: float = math.nan               # mean accessibility of the worst-served 20% of population
+    worst_q: float = math.nan               # worst20 objective only: its population share q
     guard_shortfall: float = 0.0            # part of `violation` due to the accessibility guard
     equity_contrib: np.ndarray | None = None    # per-zone contributions of the selected measure, sum = f3
 
@@ -265,11 +266,15 @@ def evaluate(routes: list[list[int]], net: TransitNetwork, min_len: int, max_len
         ev.theil, theil_contrib, ev.abar = theil(acc, equity.population)
         ev.f3_log, log_contrib = log_mean(acc, equity.population)
         ev.atk2, atk2_contrib = atkinson2(acc, equity.population)
-        ev.worst20, worst_contrib = worst_served_contrib(acc, equity.population)
+        worst = worst_served_contrib(acc, equity.population)
+        ev.worst20 = worst[0]
         ev.equity_measure, ev.equity_max = equity.measure, equity.maximise
+        if equity.measure == "worst20":
+            ev.worst_q = equity.worst_q
+            if equity.worst_q != WORST_SHARE:
+                worst = worst_served_contrib(acc, equity.population, equity.worst_q)
         ev.equity, ev.equity_contrib = {"theil": (ev.theil, theil_contrib), "log": (ev.f3_log, log_contrib),
-                                        "atk2": (ev.atk2, atk2_contrib),
-                                        "worst20": (ev.worst20, worst_contrib)}[equity.measure]
+                                        "atk2": (ev.atk2, atk2_contrib), "worst20": worst}[equity.measure]
         ev.guard_shortfall = guard_shortfall(ev.abar, equity)
         ev.violation += ev.guard_shortfall
     return ev

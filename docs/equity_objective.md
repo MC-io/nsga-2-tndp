@@ -1,14 +1,16 @@
-# Equity objective f3: Theil index and mean log accessibility
+# Equity objective f3: worst-served accessibility (with Theil, log and atk2 as options)
 
 A third objective that measures how unevenly access to opportunities is spread over the zones, added to ATT and TRT. Option `--objectives att,trt,equity`; the default `att,trt` is unchanged and bit-identical to the code before this change.
 
 There are four measures:
-- `--equity theil` (default): the Theil index, minimised, with an accessibility guard on by default. Sections 4–5.
+- `--equity worst20` (**default**, the adopted equity objective): the mean accessibility of the worst-served 20% of the population, maximised, guard off by default. `--worst-q` (default 0.2) sets the population share. Sections 7 and 9.
+- `--equity theil`: the Theil index, minimised, with an accessibility guard on by default. Sections 4–5. It was the first default; the results of sections 4–5 are Theil runs.
 - `--equity log`: f3_log, the mean log accessibility, maximised, with the guard off by default. Section 6.
 - `--equity atk2`: Σ p_z / A_z (Atkinson, inequality aversion 2), minimised, guard off by default. Section 7.
-- `--equity worst20`: the mean accessibility of the worst-served 20% of the population, maximised, guard off by default. Section 7.
 
 All four measures, mean accessibility Ā and worst20 are computed and reported for every solution, whichever one is optimised. Section 7 has one table comparing all four.
+
+**Final choice (section 9): worst20.** It is the only measure whose best network lifts the worst-served 20% above R_ref in every seed on both instances. It needs no guard, because it has no levelling-down incentive, and it costs at most 1.5% of the ATT–TRT hypervolume. A sensitivity check with q = 0.1 and 0.3 (3 seeds) shows that every share lifts its own group. q = 0.2 is the only share that lifts the worst 10%, 20% and 30% together on both instances without raising ATT. Its main limitation is a weak conflict with ATT, so the front holds few ATT–equity trade-off networks.
 
 **Four measures in one line (section 7, pop 200, 10 seeds).** Only `worst20` reliably lifts the worst-served 20% above R_ref:
 - `worst20`: +2.7% (Mandl) and +3.0% (Mumford0), in every seed, at 0.5–1.5% ATT–TRT hypervolume cost.
@@ -86,7 +88,7 @@ Notes on the definition:
 - **Travel time.** τ is exactly the time the ATT objective uses: in-vehicle time plus the 5-minute transfer penalty, with no waiting time, frequencies or capacity.
 - **Unreachable pairs** have τ = ∞ and contribute exp(−∞) = 0 to A_z. There is no other special case for Theil. For f3_log, a populated zone with A_z = 0 gives ln 0 = −∞ (objective +∞); zones with p_z = 0 contribute 0. They cannot occur in a feasible route set: feasibility already requires every node to be covered and the route set to be connected, so every pair is reachable. They only appear in infeasible solutions, whose objectives are not compared (Deb's constrained domination ranks those by violation).
 - **β** is computed from the street graph, not from the route set, so it is the same for all solutions: Mandl median 10 min, β = 0.06931; Mumford0 median 13 min, β = 0.05332. It is stored in `data/<name>_equity_ref.json` and can be overridden with `--beta`.
-- **Guard and R_ref.** R_ref is the best-ATT solution of a standard 2-objective run: seed 1, `--operators random`, pop 100, and the generation budget below. It is saved in `data/<name>_equity_ref.json`. Ā_ref is **recomputed from R_ref's routes with the β in use**, so the guard stays consistent when β is overridden. `--guard` sets the factor (default 0.9 with `--equity theil`, off with `--equity log`), and 0 turns the guard off.
+- **Guard and R_ref.** R_ref is the best-ATT solution of a standard 2-objective run: seed 1, `--operators random`, pop 100, and the generation budget below. It is saved in `data/<name>_equity_ref.json`. Ā_ref is **recomputed from R_ref's routes with the β in use**, so the guard stays consistent when β is overridden. `--guard` sets the factor (default 0.9 with `--equity theil`, off with the other measures), and 0 turns the guard off.
   - Mandl: 300 generations, the upper end of the 200–300 recommended in `docs/convergence.md`. R_ref has ATT 10.281, TRT 177, Ā 6148.03.
   - Mumford0: `docs/convergence.md` has no budget, so one was measured here (section 5): 1000 generations.
 - **Population size.** Kept at 100, as in the 2-objective experiments. The 3-objective front fills the whole population from about generation 30. After that, crowding truncation decides which non-dominated points survive, so the fronts below are capped at 100 points. Pop 200 would keep a denser front (see `docs/convergence.md`, section 2).
@@ -98,9 +100,9 @@ Notes on the definition:
 - `tndp/equity.py`: `accessibility`, `theil` (f3, c_z, Ā), `log_mean` (f3_log and its contributions), `accessibility_upper_bound`, `worst_served`, `guard_shortfall`, `default_beta`/`median_street_time`, and `make_spec(..., measure)`, which builds the `EquitySpec` and recomputes Ā_ref for the given β.
 - `tndp/evaluation.py`: `evaluate(..., equity=spec)` adds the guard shortfall and computes `theil`, `f3_log`, `abar` and `worst20` for every solution. `equity`/`equity_contrib` hold the optimised measure. Without a spec, the code path and every result are unchanged. `Evaluation.objectives` is (ATT, TRT), (ATT, TRT, Theil) or (ATT, TRT, −f3_log). The refactor leaves Theil runs bit-identical: a fresh Mandl seed-1 Theil run reproduces the stored front exactly.
 - `tndp/nsga2.py`: `NSGA2Config.equity`. Sorting and crowding were already generic in the number of objectives. `history.csv` gets a `best_equity` column in 3-objective mode only. Adds `hypervolume_3d` and `normalise`.
-- `main.py`: `--objectives`, `--equity {theil,log,atk2,worst20}`, `--beta`, `--guard` (default 0.9 with theil, 0 otherwise), `--equity-ref`. 3-objective runs also write `f3_theil`, `f3_log`, `f3_atk2`, `Abar` and `worst20` columns (and `equity_measure`, `f3` in `pareto_front.json`), `zone_contributions.csv` (contributions of the optimised measure) and `equity_tradeoff.png`, and print the best-for-equity solution.
-- `tools/equity_experiment.py`: `ref` (builds R_ref), `run` (variants × seeds, in parallel; modifiers `_log`, `_atk2`, `_worst20`, `_popN` (also on `2obj`), `_betaX`, `_guardY`), `report` (the Theil tables of sections 4–5), `report-log` (section 6, with `--plot` and `--plot-compare`), `compare` (section 7), and `--store-hv-ref`. The report **re-evaluates** every stored route set under the spec it is compared under. The stored 3-objective values match the re-evaluation to 1e-12.
-- `tests/test_equity.py` (38 tests):
+- `main.py`: `--objectives`, `--equity {worst20,theil,log,atk2}` (default worst20), `--worst-q` (default 0.2, worst20 only), `--beta`, `--guard` (default 0.9 with theil, 0 otherwise), `--equity-ref`. 3-objective runs also write `f3_theil`, `f3_log`, `f3_atk2`, `Abar` and `worst20` columns (`worst20` always at q = 0.2; with `--worst-q` ≠ 0.2 the optimised value is an extra `worst_q<q>` column) (and `equity_measure`, `f3`, `worst_q` in `pareto_front.json`), `zone_contributions.csv` (contributions of the optimised measure) and `equity_tradeoff.png`, and print the best-for-equity solution.
+- `tools/equity_experiment.py`: `ref` (builds R_ref), `run` (variants × seeds, in parallel; modifiers `_log`, `_atk2`, `_worst20`, `_qX` (worst20 share), `_popN` (also on `2obj`), `_betaX`, `_guardY`; a bare `3obj` stays Theil, as in the stored runs), `report` (the Theil tables of sections 4–5), `report-log` (section 6, with `--plot` and `--plot-compare`), `compare` (section 7), `report-worstq` (section 9.1), and `--store-hv-ref`. The report **re-evaluates** every stored route set under the spec it is compared under. The stored 3-objective values match the re-evaluation to 1e-12.
+- `tests/test_equity.py` (43 tests):
   - equal accessibility gives f3 = 0, also through `evaluate`;
   - a hand-checked 3-zone example (f3 = 0.0814479, Ā = 9.5/3), plus a variant with a transfer;
   - unreachable pairs add 0;
@@ -131,8 +133,14 @@ Notes on the definition:
     - contributions sum to it;
     - weak monotonicity, with a strict increase for zones in the worst group;
     - zones outside the group do not move it;
-  - all four measures are reported identically in every mode, and short NSGA-II runs work for atk2 and worst20.
-- **Regression:** `--operators random --seed 1 --routes 6 --min-len 2 --max-len 8 --gens 200` on Mandl gives byte-identical `pareto_front.json` and `pareto_front.csv`, and identical `history.csv` apart from the timing column (front of 48, 10.281 @ 177, 63 @ 14.588). `tools/verify_mandl.py` still reproduces all published values (max |diff| 0.0048). f3 from the scipy and pure-Python assignments agrees to 3e-16.
+  - all four measures are reported identically in every mode, and short NSGA-II runs work for atk2 and worst20;
+  - worst-q:
+    - worst20 is the default measure, with q = 0.2;
+    - an explicit q = 0.2 is identical to the default;
+    - a hand-checked q = 0.5 value, with its contributions, while the reported worst20 stays at q = 0.2;
+    - q is ignored by the other measures;
+    - invalid shares are rejected.
+- **Regression:** `--operators random --seed 1 --routes 6 --min-len 2 --max-len 8 --gens 200` on Mandl gives byte-identical `pareto_front.json` and `pareto_front.csv`, and identical `history.csv` apart from the timing column (front of 48, 10.281 @ 177, 63 @ 14.588). `tools/verify_mandl.py` still reproduces all published values (max |diff| 0.0048). After the default change, a fresh Mandl seed-1 `3obj_worst20_pop200` run reproduces the stored section 7 front exactly. f3 from the scipy and pure-Python assignments agrees to 3e-16.
 
 ## 4. Mandl results
 
@@ -655,7 +663,7 @@ Reading:
 - f3_log follows ATT;
 - the networks with the best worst20 (+2–3% over R_ref) appear on the Theil fronts and in the guarded log runs, but not at either measure's optimum.
 
-Options, not implemented here:
+Options (atk2 and worst20 were implemented afterwards, section 7):
 - a stronger inequality aversion (Atkinson ε = 2, the harmonic mean, or higher);
 - a minimum-type objective such as worst20 itself;
 - f3_log with the guard, which on Mumford0 was the only variant whose best networks lifted worst20 (to 1.018–1.033).
@@ -666,6 +674,62 @@ Options, not implemented here:
 - ≤ 1.5% ATT–TRT hypervolume cost.
 
 Its weakness is that it hardly conflicts with ATT, so the 3-objective front offers only 1–8 equity trade-off networks per seed. atk2 behaves like a milder worst20 (+1%). log behaves like ATT. Theil gives the richest ATT–equity trade-off, but its low-Theil networks do not help the worst-off.
+
+## 9. Final choice: worst20 is the equity objective
+
+**Decision.** `--equity worst20`, the mean accessibility of the worst-served 20% of the population (maximised), is the default and the equity objective used from here on. It is also the default of `make_spec`/`EquitySpec`. `--worst-q` (default 0.2) sets the population share, and the guard is off. Theil (`--equity theil`, with its 0.9 guard), log and atk2 stay available as options, and all four measures, Ā and worst20 at q = 0.2 are still reported for every solution. With `--worst-q` ≠ 0.2 the optimised value is written as an extra `worst_q<q>` column, so the `worst20` column stays comparable across runs.
+
+**Justification** (sections 4–7, 10 seeds at pop 200 unless stated):
+1. **It measures the equity the thesis asks for, and it delivers it.** Equity here means "the worst-served are better off than in the efficient reference network R_ref". worst20 is the only one of the four measures whose best network does that in every seed on both instances:
+   - +2.7% (Mandl) and +3.0% (Mumford0) median, range +2.4% to +4.4%;
+   - atk2 manages about +1%, log +0.2–1.1%, and Theil's minimum-Theil networks are 0.3–0.4% *worse* off than R_ref.
+2. **No levelling down, so no guard.** Raising any zone's accessibility never lowers worst20 (tested), and its best networks keep mean accessibility at 0.99–1.00 × R_ref without a guard. Theil needs the 0.9 guard to stop it from cutting the best-served zones, and that guard removes the whole low-TRT end of the front.
+3. **Low cost to the classic trade-off.** Its ATT–TRT hypervolume is 0.5% (Mandl) and 1.5% (Mumford0) below the 2-objective pop-200 fronts, against 5.5% and 18% for Theil with the guard. The best-equity network's ATT is within 1% of R_ref's (+0.3%, +1.0%).
+4. **Readable.** It is an accessibility level, in the same units as A_z, with a direct meaning: what the worst-off fifth of the population can reach. Its per-zone contributions (`zone_contributions.csv`) are non-zero only for the zones in that group, so they name the zones that a better network has to serve.
+5. **The share is robust (section 9.1).** q = 0.2 is the only share whose best networks lift the worst 10%, 20% and 30% at once on both instances, at no ATT cost against R_ref.
+
+**What to keep in mind when using it.**
+- **Little conflict with ATT.** At equal route time, lower ATT mostly goes with a better worst20. Mandl shows a weak conflict in 2 of 6 TRT bands; Mumford0 shows none. Each front therefore holds only 1–8 networks that trade ATT against equity alone. The third objective mainly adds a short, targeted equity end to the ATT–TRT front, not a long new trade-off. Theil is the measure to use if a rich ATT–equity menu is the goal, at the price of levelling down.
+- **It ignores everyone outside the group.** A change that helps only better-served zones leaves worst20 unchanged. That is why Theil, f3_log, atk2 and Ā are still reported next to it.
+- **It is piecewise.** Which zones form the worst 20% changes from network to network. This does not trouble NSGA-II, which only compares values, but it would matter for any gradient-based or learned surrogate.
+- **Proxies.** On these symmetric benchmark matrices, population and opportunities are both trip ends (p_z = O_z, section 2). With real population and land-use data, the worst-served group may be different zones.
+
+### 9.1 Sensitivity to the share q (seeds 1–3, pop 200)
+
+Runs: `3obj_worst20_q0.1_pop200` and `3obj_worst20_q0.3_pop200` (Mandl 300 generations, Mumford0 1000), seeds 1–3, compared with seeds 1–3 of the q = 0.2 runs of section 7.
+- **Best-equity network:** the front point with the highest worst-q, i.e. the best network on the variant's own measure.
+- The worst10/20/30 columns show how that same network does at each share, against R_ref:
+  - Mandl R_ref: worst10 4282.1, worst20 4568.0, worst30 4769.7;
+  - Mumford0 R_ref: worst10 129979.3, worst20 136449.9, worst30 141353.6.
+- **Conflict and trade-off networks:** as in section 7, with g = −worst-q.
+- **ATT–TRT HV:** against the 2obj pop-200 fronts of the same seeds, with the section 7 references. With 3 seeds per side, a Mann-Whitney p cannot go below 0.1, so these HV differences are indicative only.
+
+| Instance | q | Best-equity network: worst-q / R_ref, median (range) | Seeds above R_ref | Its worst10 / worst20 / worst30, × R_ref | Its Ā / R_ref | Its ATT / R_ref | Within-band ρ(ATT, g); bands in conflict | Trade-off networks per seed | ATT–TRT HV vs 2obj |
+|---|---|---|---|---|---|---|---|---|---|
+| Mandl | 0.1 | 1.015 (1.015–1.020) | 3 of 3 | **1.015** / 1.018 / 1.003 | 0.991 | 1.017 | −0.64 to +0.34; 4 of 6 | 4 (2–4) | −0.9% |
+| Mandl | **0.2** | 1.030 (1.026–1.032) | 3 of 3 | 1.010 / **1.030** / 1.019 | 1.003 | 0.998 | −0.36 to +0.30; 1 of 6 | 4 (1–5) | −0.6% |
+| Mandl | 0.3 | 1.016 (1.015–1.018) | 3 of 3 | 1.003 / 1.025 / **1.016** | 0.999 | 1.002 | +0.02 to +0.68; 0 of 6 | 4 (3–4) | −0.2% |
+| Mumford0 | 0.1 | 1.062 (1.055–1.065) | 3 of 3 | **1.062** / 1.025 / 1.008 | 0.983 | 1.017 | −0.38 to +0.78; 1 of 6 | 7 (6–7) | −1.7% |
+| Mumford0 | **0.2** | 1.030 (1.024–1.044) | 3 of 3 | 1.046 / **1.030** / 1.014 | 0.993 | 1.001 | +0.31 to +0.87; 0 of 6 | 3 (2–4) | −1.2% |
+| Mumford0 | 0.3 | 1.013 (1.011–1.025) | 3 of 3 | 1.035 / 1.019 / **1.013** | 0.987 | 1.013 | +0.55 to +0.90; 0 of 6 | 3 (3–3) | −1.3% |
+
+Bold marks each variant's own measure.
+
+Reading:
+- **Every share lifts its own group in every seed.** None of the 18 runs has a best network below R_ref, so the qualitative result of section 7 does not depend on q.
+- **q = 0.1 concentrates on very few zones.** On Mandl the worst 10% of the population is one or two of the 15 zones, and there is little to gain: +1.5%, less than the +3.0% that q = 0.2 gives its own group. On Mumford0 it gives the very worst the largest gain (+6.2%), but most of it stays inside that group: worst30 rises only 0.8%. It costs more than q = 0.2 on both instances:
+  - ATT +1.7% over R_ref;
+  - Ā down to 0.98–0.99;
+  - on Mandl, conflict with ATT in 4 of 6 bands.
+
+  Its stronger conflict with ATT gives Mumford0 more trade-off networks (7 per seed).
+- **q = 0.3 moves towards the mean.** It lifts its own group least (+1.3% to +1.6%), conflicts with ATT nowhere, and its best networks look more like the log and atk2 optima of section 7: close to R_ref, with a small general gain.
+- **q = 0.2 is the robust middle.** On both instances its best networks lift all three groups:
+  - worst10 +1.0% and +4.6%, worst20 +3.0%, worst30 +1.9% and +1.4%;
+  - ATT 0.998 and 1.001 × R_ref, and Ā 0.99–1.00.
+
+  No other share does this on both instances, which is why the default stays at 0.2.
+- Run time does not depend on q: Mandl 168–182 s, Mumford0 518–528 s per run, with 6–12 runs in parallel.
 
 ## Reproduce
 
@@ -684,7 +748,7 @@ python tools/equity_experiment.py report results/equity/mandl --name mandl --trt
 #       --hv-ref 60,1500 --out results/convergence/mumford0
 #   python tools/convergence.py --analyze results/convergence/mumford0 --hv-ref 39.0244,781.00
 #   Single run: python main.py --network data/mandl_network.csv --demand data/mandl_demand.txt \
-#       --routes 6 --min-len 2 --max-len 8 --gens 300 --seed 1 --objectives att,trt,equity [--equity log]
+#       --routes 6 --min-len 2 --max-len 8 --gens 300 --seed 1 --objectives att,trt,equity --equity theil
 
 # section 6 (f3_log and pop 200); Mumford0 as above with --bin-width 1 and default TRT bands
 python tools/equity_experiment.py run --name mandl --routes 6 --min-len 2 --max-len 8 --gens 300 \
@@ -700,6 +764,16 @@ python tools/equity_experiment.py run --name mandl --routes 6 --min-len 2 --max-
     --seeds 1-10 --variants 3obj_atk2_pop200 3obj_worst20_pop200 2obj_pop200 --jobs 12 --out results/equity/mandl
 python tools/equity_experiment.py compare results/equity/mandl --name mandl --baseline 2obj_pop200 \
     --variants 3obj_pop200 3obj_log_pop200 3obj_atk2_pop200 3obj_worst20_pop200
+
+# section 9.1 (worst20 share q; Mumford0 the same with its arguments and --gens 1000)
+python tools/equity_experiment.py run --name mandl --routes 6 --min-len 2 --max-len 8 --gens 300 \
+    --seeds 1-3 --variants 3obj_worst20_q0.1_pop200 3obj_worst20_q0.3_pop200 --jobs 6 --out results/equity/mandl
+python tools/equity_experiment.py report-worstq results/equity/mandl --name mandl --seeds 1-3 \
+    --variants 3obj_worst20_q0.1_pop200 3obj_worst20_pop200 3obj_worst20_q0.3_pop200
+
+# single run with the adopted objective (worst20, q = 0.2, guard off)
+python main.py --network data/mandl_network.csv --demand data/mandl_demand.txt \
+    --routes 6 --min-len 2 --max-len 8 --gens 300 --pop 200 --seed 1 --objectives att,trt,equity
 ```
 
 `ref` must be run before `run` for any variant with a guard. `report --store-hv-ref` (re)computes the covering 3-D reference from a folder and stores it. The stored points were computed from the Mandl and Mumford0 folders above and are used by default afterwards. With 12 runs in parallel on 12 cores, Mandl runs took 37–48 s for 3obj and 37–47 s for 2obj. f3 costs one n × n exp and a matrix-vector product on top of the assignment.

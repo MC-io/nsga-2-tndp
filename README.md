@@ -31,7 +31,7 @@ Benchmark instances (Mandl, Mumford0-3) are ready to use in `data/`; see
 | NSGA-II | `--pop`, `--gens`, `--pc`, `--pm`, `--seed` |
 | Speed | `--workers N` evaluates offspring in N processes (`0` = all cores); same results as `1`. Worth it from ~100 nodes up. |
 | TNDP | `--routes` (number of routes), `--min-len`/`--max-len` (stops per route), `--transfer-penalty` (minutes) |
-| Equity objective | `--objectives att,trt,equity` adds f3, an equity measure of zone accessibility (default `att,trt`, unchanged); `--equity theil` (default: Theil index, minimised), `log` (f3_log = mean log accessibility, maximised), `atk2` (Σ p_z/A_z, Atkinson ε = 2, minimised) or `worst20` (mean accessibility of the worst-served 20%, maximised); `--beta` (default ln 2 / demand-weighted median street time), `--guard` (mean accessibility must stay ≥ guard × that of the reference route set in `data/<name>_equity_ref.json`; default 0.9 with theil, off otherwise; 0 = off), `--equity-ref`. Extra outputs: f3_theil/f3_log/f3_atk2/Abar/worst20 columns for every solution, per-zone f3 contributions (`zone_contributions.csv`, `pareto_front.json`) and `equity_tradeoff.png`. See `docs/equity_objective.md`. |
+| Equity objective | `--objectives att,trt,equity` adds f3, an equity measure of zone accessibility (default `att,trt`, unchanged); `--equity worst20` (default: mean accessibility of the worst-served 20% of the population, maximised; `--worst-q` sets the share, default 0.2), `theil` (Theil index, minimised), `log` (f3_log = mean log accessibility, maximised) or `atk2` (Σ p_z/A_z, Atkinson ε = 2, minimised); `--beta` (default ln 2 / demand-weighted median street time), `--guard` (mean accessibility must stay ≥ guard × that of the reference route set in `data/<name>_equity_ref.json`; default 0.9 with theil, off otherwise; 0 = off), `--equity-ref`. Extra outputs: f3_theil/f3_log/f3_atk2/Abar/worst20 columns for every solution (plus `worst_q<q>` when `--worst-q` ≠ 0.2), per-zone f3 contributions (`zone_contributions.csv`, `pareto_front.json`) and `equity_tradeoff.png`. See `docs/equity_objective.md`. |
 | Operators | `--operators random` (default) adds stops to routes uniformly at random (the original operators); `--operators demand` by demand gain (an option; no measurable gain on Mandl or Mumford3, see `docs/demand_guided_operators.md`); `--p-random` (default 0.2) = share of uniform picks in demand mode; `--restrict-init` = demand-mode initialisation only from OD pairs whose shortest path already has a valid number of stops (off by default) |
 
 ## Model
@@ -44,11 +44,12 @@ street graph (list of node ids), operated in both directions.
    `transfer_penalty` per transfer. Passengers take their fastest itinerary,
    computed with Dijkstra on a route-expanded graph (`tndp/evaluation.py`).
 2. *TRT* (operator cost): sum of the one-way travel times of all routes.
-3. *f3* (equity, optional): inequality of each zone's accessibility
-   A_z = Σ_k O_k exp(-β τ_zk), with τ the passenger travel times: the
-   population-weighted Theil index (minimised), the mean log accessibility
-   f3_log = (1/P) Σ p_z ln A_z (maximised), Σ p_z / A_z (minimised) or the
-   worst-served 20%'s mean accessibility (maximised) (`tndp/equity.py`, `docs/equity_objective.md`).
+3. *f3* (equity, optional): how well the worst-served are reached, from each
+   zone's accessibility A_z = Σ_k O_k exp(-β τ_zk), with τ the passenger travel
+   times. Default: the mean accessibility of the worst-served 20% of the
+   population (maximised). Options: the population-weighted Theil index
+   (minimised), the mean log accessibility f3_log = (1/P) Σ p_z ln A_z
+   (maximised) or Σ p_z / A_z (minimised) (`tndp/equity.py`, `docs/equity_objective.md`).
 
 **Constraints**: route length within bounds, every node covered, all demand
 reachable (route set connected), no duplicate routes. Aggregated into one
@@ -74,7 +75,7 @@ Reported per solution: d0/d1/d2/d_un = % of demand with 0/1/2/more-or-unserved t
 ```
 tndp/network.py     graph + demand, loaders, shortest paths, synthetic grid city
 tndp/evaluation.py  passenger assignment, objectives, constraints
-tndp/equity.py      equity objective f3 (accessibility, Theil index, guard)
+tndp/equity.py      equity objective f3 (accessibility, worst-served share, Theil/log/atk2, guard)
 tndp/operators.py   init, crossover, mutations, repair
 tndp/nsga2.py       NSGA-II core
 tndp/plots.py       matplotlib figures

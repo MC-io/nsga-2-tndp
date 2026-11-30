@@ -47,7 +47,7 @@ class TheilTest(unittest.TestCase):
     def test_equal_accessibility_through_evaluate(self):
         # Two zones, symmetric demand: A_0 = A_1 by symmetry.
         net = TransitNetwork(2, {(0, 1): 3.0}, np.array([[0, 5.0], [5.0, 0]]))
-        ev = evaluate([[0, 1]], net, 2, 8, 5.0, make_spec(net, guard=0))
+        ev = evaluate([[0, 1]], net, 2, 8, 5.0, make_spec(net, guard=0, measure="theil"))
         self.assertAlmostEqual(ev.equity, 0.0, places=15)
         self.assertEqual(ev.violation, 0.0)
 
@@ -58,7 +58,7 @@ class TheilTest(unittest.TestCase):
         #   A_2 = O_0/4 + O_1/2 = 1 + 1   = 2
         #   Abar = 9.5 / 3;  f3 = (1/3) sum x ln x, x = A / Abar
         net = path3()
-        ev = evaluate(ONE_ROUTE, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0))
+        ev = evaluate(ONE_ROUTE, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0, measure="theil"))
         x = np.array([2.5, 5.0, 2.0]) / (9.5 / 3)
         self.assertAlmostEqual(ev.abar, 9.5 / 3, places=12)
         self.assertAlmostEqual(ev.equity, float((x * np.log(x)).sum() / 3), places=12)
@@ -69,7 +69,7 @@ class TheilTest(unittest.TestCase):
     def test_transfer_penalty_enters_travel_time(self):
         # Routes 0-1 and 1-2: 0 <-> 2 is 1 + 1 + 5 = 7 minutes.
         net = path3()
-        ev = evaluate(TWO_ROUTES, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0))
+        ev = evaluate(TWO_ROUTES, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0, measure="theil"))
         A = np.array([2 / 2 + 6 / 2 ** 7, 4 / 2 + 6 / 2, 4 / 2 ** 7 + 2 / 2])
         self.assertAlmostEqual(ev.abar, A.mean(), places=12)
         self.assertAlmostEqual(ev.equity, 0.289771680021601, places=12)
@@ -78,7 +78,7 @@ class TheilTest(unittest.TestCase):
         # Route 0-1 only: node 2 is not served (infeasible), so A_0 = O_1/2 and
         # A_2 = 0 (no transit connection at all).
         net = path3()
-        ev = evaluate([[0, 1]], net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0))
+        ev = evaluate([[0, 1]], net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0, measure="theil"))
         self.assertGreater(ev.violation, 0.0)
         p, opp = zone_weights(net)
         time = np.array([[0, 1, np.inf], [1, 0, np.inf], [np.inf, np.inf, 0]])
@@ -96,7 +96,7 @@ class TheilTest(unittest.TestCase):
             self.assertAlmostEqual(float(c.sum()), f3, places=12)
             self.assertGreaterEqual(f3, -1e-15)      # Theil index is non-negative
         net = grid_instance(4, 4, seed=2)
-        spec = make_spec(net, guard=0)
+        spec = make_spec(net, guard=0, measure="theil")
         routes = [net.shortest_path(s, t) for s, t in ((0, 15), (3, 12), (1, 13), (4, 7), (2, 14), (8, 11))]
         ev = evaluate(routes, net, 2, 8, 5.0, spec)
         self.assertEqual(len(ev.equity_contrib), net.n)
@@ -133,7 +133,7 @@ class GuardTest(unittest.TestCase):
         self.abar_two = (2 / 2 + 6 / 2 ** 7 + 5 + 4 / 2 ** 7 + 2 / 2) / 3   # TWO_ROUTES
 
     def ev(self, routes, guard, ref=ONE_ROUTE):
-        return evaluate(routes, self.net, 2, 8, 5.0, make_spec(self.net, LN2, guard, ref))
+        return evaluate(routes, self.net, 2, 8, 5.0, make_spec(self.net, LN2, guard, ref, measure="theil"))
 
     def test_reference_itself_is_feasible(self):
         for guard in (0.8, 0.9, 1.0):
@@ -189,7 +189,7 @@ class LogMeasureTest(unittest.TestCase):
 
     def test_both_measures_reported(self):
         net = path3()
-        e_t = evaluate(TWO_ROUTES, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0))
+        e_t = evaluate(TWO_ROUTES, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0, measure="theil"))
         e_l = evaluate(TWO_ROUTES, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0, measure="log"))
         for e in (e_t, e_l):
             self.assertAlmostEqual(e.theil, 0.289771680021601, places=12)
@@ -374,6 +374,45 @@ class Worst20MeasureTest(unittest.TestCase):
         up = acc.copy()
         up[4] = 1000.0
         self.assertEqual(worst_served(up, p), worst_served(acc, p))
+
+
+class WorstQTest(unittest.TestCase):
+    """worst20 is the default measure; --worst-q changes its population share."""
+
+    def test_worst20_is_the_default(self):
+        spec = make_spec(path3(), guard=0)
+        self.assertEqual((spec.measure, spec.worst_q), ("worst20", 0.2))
+        self.assertTrue(spec.maximise)
+
+    def test_explicit_q_0_2_is_identical(self):
+        net = path3()
+        e0 = evaluate(TWO_ROUTES, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0))
+        e1 = evaluate(TWO_ROUTES, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0, worst_q=0.2))
+        self.assertEqual(e0.objectives, e1.objectives)
+        self.assertEqual(e0.equity, e0.worst20)
+        self.assertTrue(np.array_equal(e0.equity_contrib, e1.equity_contrib))
+
+    def test_other_share_through_evaluate(self):
+        # ONE_ROUTE: A = (2.5, 5, 2), p = (4, 4, 4).  Worst 50% = 6 people: zone 2 (4 people,
+        # A = 2) and 2 people of zone 0 (A = 2.5): (8 + 5) / 6.
+        net = path3()
+        ev = evaluate(ONE_ROUTE, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0, worst_q=0.5))
+        self.assertAlmostEqual(ev.equity, 13 / 6, places=12)
+        self.assertEqual(ev.worst_q, 0.5)
+        self.assertAlmostEqual(ev.worst20, 2.0, places=12)            # reported worst20 stays at q = 0.2
+        self.assertTrue(np.allclose(ev.equity_contrib, [5 / 6, 0.0, 8 / 6]))
+        self.assertEqual(ev.objectives, (ev.att, ev.trt, -ev.equity))
+
+    def test_q_only_affects_worst20(self):
+        net = path3()
+        e = evaluate(ONE_ROUTE, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0, measure="atk2", worst_q=0.5))
+        self.assertEqual(e.equity, e.atk2)
+        self.assertTrue(math.isnan(e.worst_q))
+
+    def test_invalid_q(self):
+        for q in (0.0, -0.1, 1.5):
+            with self.assertRaises(ValueError):
+                make_spec(path3(), guard=0, worst_q=q)
 
 
 class MeasureModesTest(unittest.TestCase):
