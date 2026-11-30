@@ -139,7 +139,12 @@ Profiling showed that passenger assignment took about 93% of run time. The follo
    - the default is now `random` (equivalent quality, about 12% faster on Mumford3); `demand` remains an option;
    - gain per minute of added route time;
    - `p_random` sensitivity.
-2. **Generation budget and convergence**: measured with one 1000-generation run per instance (`docs/convergence.md`, `tools/convergence.py`, fixed HV reference). Mandl: the 50-generation HV gain first falls below 0.1% at generation 259 and stays there from 725; 200 generations give 99.1% of the final HV, and multiple seeds beat one long run at the extremes. Mumford3: the criterion is not reached in 1000 generations (0.5–0.9% per 50 generations at the end), yet the run reaches best ATT 29.187, better than John et al. 2014 (29.50), and best TRT 2455 (theirs 2301). The front fills the whole population (100) from generation 411, so test pop 200 next.
+2. **Generation budget, convergence and population size**: measured in `docs/convergence.md` (`tools/convergence.py`, fixed HV reference, every generation's front saved).
+   - Mandl: the 50-generation HV gain first falls below 0.1% at generation 259 and stays there from 725. 200 generations give 99.1% of the final HV, and multiple seeds beat one long run at the extremes.
+   - Mumford3: pop 100 × 4000 vs pop 200 × 2000 generations, 2 seeds each (400k offspring per run). Pop 200 is not better at equal evaluations: pop 100's median HV is 0.5–1.9% higher at every checkpoint and its extremes are better. Pop 200 keeps a larger and steadier front; pop 100's HV drops in about 17% of generations once its front fills the population.
+   - The 0.1% criterion is unreliable on Mumford3: it depends on the reference point and on HV dips. Growth falls under 0.1% per 50 generations at about 400k offspring.
+   - All four 400k runs dominate both published extremes of John et al. 2014 (29.50 @ 6320 and 2301 @ 36.12). Best ATT 28.367 and best TRT 2020. At their 40k-per-run budget our best ATT is level (29.42–29.78) but best TRT is behind (2579–2611).
+   - Mumford3 HV reference now (45.4944, 7536.10), which covers every front point of every run; the widened (38.1715, 5013.80) covers all runs before the long ones.
 3. **Early stopping** (`--patience`) based on hypervolume stagnation.
 4. **Multi-seed batch script**: partly done. `tools/compare_operators.py` runs seeds × operator modes sequentially and reports with one fixed hypervolume reference per instance (`--hv-ref DIR=ATT,TRT`), plus Mann-Whitney U on HV. Still missing: other parameter sweeps and parallel runs of independent seeds.
 5. **Checkpointing and resume**: a finished or interrupted run cannot be continued. This matters for long or cloud runs on spot instances.

@@ -82,6 +82,8 @@ All runs used the same machine (12 cores, Windows 11, Python 3.13, scipy 1.18). 
 - Mandl: (ATT 16.3474, TRT 249.70).
 - Mumford3: (ATT 36.6586, TRT 4496.80).
 
+Later long runs outgrew the Mumford3 box, and `docs/convergence.md` introduces wider points. Re-scored with the widened point (38.1715, 5013.80), the 10-seed Mumford3 conclusions below are unchanged: random vs demand HV p = 1.00; demand_restricted HV −3.6%, Holm p = 0.0005 against both.
+
 Each point is 1.1 × the worst ATT and TRT over the union of the final fronts of the first experiment (Mandl 20 runs, Mumford3 6 runs). They are kept fixed for all later runs. Every front point of the 30 Mumford3 runs lies inside the Mumford3 box. The per-run HV in `history.csv` is a different quantity and not comparable.
 
 **Statistics.** Two-sided Mann-Whitney U per pair of variants, with Holm correction over the three pairs of each metric. "Routes at min_len" counts every route of every solution on the final fronts (mean over seeds). Medians are over seeds.
