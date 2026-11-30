@@ -1,4 +1,4 @@
-"""Experiment for the equity objective f3 (Theil index of accessibility).
+"""Experiment for the equity objective f3 (Theil index or mean log accessibility).
 
 Three steps, run from the repo root::
 
@@ -6,7 +6,8 @@ Three steps, run from the repo root::
     #    standard 2-objective run (seed 1), saved as data/<name>_equity_ref.json
     python tools/equity_experiment.py ref --name mandl --routes 6 --min-len 2 --max-len 8 --gens 300
 
-    # 2. runs; variants are 2obj, 3obj and 3obj with _betaX (beta x X) / _guardY (guard Y)
+    # 2. runs; variants are 2obj, 3obj and 3obj with _log (f3_log instead of Theil; guard off
+    #    unless _guardY), _betaX (beta x X), _guardY (guard Y), _popN (population N)
     python tools/equity_experiment.py run --name mandl --routes 6 --min-len 2 --max-len 8 --gens 300 \
         --seeds 1-10 --variants 2obj 3obj --jobs 10 --out results/equity/mandl
     python tools/equity_experiment.py run --name mandl --routes 6 --min-len 2 --max-len 8 --gens 300 \
@@ -16,6 +17,10 @@ Three steps, run from the repo root::
     # 3. report (markdown tables) and the trade-off plot
     python tools/equity_experiment.py report results/equity/mandl --name mandl \
         --plot docs/img/equity_tradeoff_mandl.png
+
+    # f3_log experiment (variants 3obj_log, 3obj_log_pop200, 3obj_pop200, 3obj_log_beta0.5, ...)
+    python tools/equity_experiment.py report-log results/equity/mandl --name mandl \
+        --plot docs/img/equity_log_tradeoff_mandl.png --plot-compare docs/img/equity_log_vs_theil_mandl.png
 
 ``run`` skips runs whose result file exists.  The report re-evaluates every stored
 route set, so f3 of the 2-objective fronts is computed with exactly the spec
@@ -42,7 +47,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from tndp import NSGA2, NSGA2Config, evaluate, load_network  # noqa: E402
-from tndp.equity import default_beta, make_spec, median_street_time  # noqa: E402
+from tndp.equity import (accessibility_upper_bound, default_beta, log_mean, make_spec,  # noqa: E402
+                         median_street_time)
 from tndp.nsga2 import hypervolume_2d, hypervolume_3d, normalise  # noqa: E402
 
 try:
@@ -66,22 +72,35 @@ def parse_seeds(text: str) -> list[int]:
     return seeds
 
 
-def parse_variant(name: str) -> tuple[int, float, float]:
-    """'3obj_beta0.5' -> (3 objectives, beta scale 0.5, guard 0.9)."""
+def variant_info(name: str) -> dict:
+    """'3obj_log_pop200' -> {n_obj 3, measure log, scale 1, guard 0, pop 200}.  The guard
+    defaults to 0.9 for Theil and to off for log; pop None = the --pop of the run."""
     base, *mods = name.split("_")
     if base not in ("2obj", "3obj"):
         raise ValueError(f"unknown variant {name!r}")
-    scale, guard = 1.0, 0.9
-    for m in mods:
-        if m.startswith("beta"):
-            scale = float(m[4:])
-        elif m.startswith("guard"):
-            guard = float(m[5:])
-        else:
-            raise ValueError(f"unknown modifier {m!r} in {name!r}")
     if base == "2obj" and mods:
         raise ValueError("2obj takes no modifiers")
-    return int(base[0]), scale, guard
+    info = {"n_obj": int(base[0]), "measure": "theil", "scale": 1.0, "guard": None, "pop": None}
+    for m in mods:
+        if m == "log":
+            info["measure"] = "log"
+        elif m.startswith("beta"):
+            info["scale"] = float(m[4:])
+        elif m.startswith("guard"):
+            info["guard"] = float(m[5:])
+        elif m.startswith("pop"):
+            info["pop"] = int(m[3:])
+        else:
+            raise ValueError(f"unknown modifier {m!r} in {name!r}")
+    if info["guard"] is None:
+        info["guard"] = 0.0 if info["measure"] == "log" else 0.9
+    return info
+
+
+def parse_variant(name: str) -> tuple[int, float, float]:
+    """'3obj_beta0.5' -> (3 objectives, beta scale 0.5, guard 0.9)."""
+    i = variant_info(name)
+    return i["n_obj"], i["scale"], i["guard"]
 
 
 def data_paths(name: str) -> tuple[str, str, str]:
@@ -100,9 +119,9 @@ def load_instance(name: str):
     return net, ref, ref_path
 
 
-def spec_for(net, ref: dict, scale: float, guard: float):
+def spec_for(net, ref: dict, scale: float, guard: float, measure: str = "theil"):
     return make_spec(net, default_beta(net) * scale, guard,
-                     ref["ref_solution"]["routes"] if guard > 0 else None, PENALTY)
+                     ref["ref_solution"]["routes"] if guard > 0 else None, PENALTY, measure)
 
 
 def lower_bounds(net) -> tuple[float, float]:
@@ -128,7 +147,8 @@ def lower_bounds(net) -> tuple[float, float]:
 def ev_record(ev, routes) -> dict:
     rec = {"att": ev.att, "trt": ev.trt, "d0": ev.d0, "d1": ev.d1, "d2": ev.d2, "d_un": ev.d_un}
     if ev.equity is not None:
-        rec |= {"f3": ev.equity, "abar": ev.abar, "worst20": ev.worst20,
+        rec |= {"f3": ev.equity, "measure": "log" if ev.equity_max else "theil", "theil": ev.theil,
+                "f3_log": ev.f3_log, "abar": ev.abar, "worst20": ev.worst20,
                 "f3_zone_contributions": ev.equity_contrib.tolist()}
     return rec | {"routes": routes}
 
@@ -167,9 +187,11 @@ def cmd_ref(a) -> None:
 # ---------------------------------------------------------------------- run
 def run_one(task: dict) -> str:
     net, ref, _ = load_instance(task["name"])
-    n_obj, scale, guard = parse_variant(task["variant"])
-    spec = spec_for(net, ref, scale, guard) if n_obj == 3 else None
-    cfg = NSGA2Config(pop_size=task["pop"], generations=task["gens"], seed=task["seed"],
+    info = variant_info(task["variant"])
+    n_obj, scale, guard = info["n_obj"], info["scale"], info["guard"]
+    spec = spec_for(net, ref, scale, guard, info["measure"]) if n_obj == 3 else None
+    pop = info["pop"] or task["pop"]
+    cfg = NSGA2Config(pop_size=pop, generations=task["gens"], seed=task["seed"],
                       n_routes=task["routes"], min_route_len=task["min_len"], max_route_len=task["max_len"],
                       transfer_penalty=PENALTY, equity=spec, workers=1, verbose=False)
     t0 = time.perf_counter()
@@ -178,8 +200,9 @@ def run_one(task: dict) -> str:
     seconds = time.perf_counter() - t0
     rec = {
         "instance": task["name"], "variant": task["variant"], "seed": task["seed"], "seconds": seconds,
-        "config": {k: task[k] for k in ("pop", "gens", "routes", "min_len", "max_len")}
-                  | {"objectives": n_obj, "beta": spec.beta if spec else None,
+        "config": {k: task[k] for k in ("gens", "routes", "min_len", "max_len")}
+                  | {"pop": pop, "objectives": n_obj, "measure": info["measure"] if spec else None,
+                     "beta": spec.beta if spec else None,
                      "guard": guard if spec else None, "abar_ref": spec.abar_ref if spec else None},
         "front": [ev_record(i.ev, i.routes) for i in front],
         "history": [{k: h[k] for k in ["generation", "feasible", "front_size", "best_att", "best_trt"]
@@ -190,7 +213,8 @@ def run_one(task: dict) -> str:
     best = front[0].ev if front else None
     return (f"{task['name']} {task['variant']:14s} seed {task['seed']:3d}: {seconds:6.1f}s  front {len(front):3d}  "
             + (f"ATT {best.att:.3f} @ {best.trt:.0f}" if best else "no feasible front")
-            + (f"  min f3 {min(i.ev.equity for i in front):.5f}" if spec and front else ""))
+            + (f"  best f3 {(max if spec.maximise else min)(i.ev.equity for i in front):.5f}"
+               if spec and front else ""))
 
 
 def cmd_run(a) -> None:
@@ -234,6 +258,7 @@ class Scorer:
         if key not in self.memo:
             ev = evaluate(routes, self.net, self.min_len, self.max_len, PENALTY, self.spec(scale, guard))
             self.memo[key] = {"att": ev.att, "trt": ev.trt, "f3": ev.equity, "abar": ev.abar,
+                              "theil": ev.theil, "f3log": ev.f3_log,
                               "worst20": ev.worst20, "shortfall": ev.guard_shortfall,
                               "feasible": ev.violation <= 1e-9}
         return self.memo[key]
@@ -585,6 +610,351 @@ def cmd_report(a) -> None:
             print(f"- beta x {scale:g}: rho {rho(base, other)[0]:+.3f}")
 
 
+def ede_pct(delta: float) -> float:
+    """A difference in f3_log as the % difference of the equally-distributed equivalent
+    accessibility EDE = exp(f3_log)."""
+    return 100.0 * (math.exp(delta) - 1.0)
+
+
+def trt_edges(pts, bands: str | None) -> list[float]:
+    if bands:
+        return [0.0] + [float(x) for x in bands.split(",")] + [math.inf]
+    trts = sorted(p["trt"] for p in pts)
+    return [0.0] + sorted({trts[len(trts) * k // 6] for k in range(1, 6)}) + [math.inf]
+
+
+def band_label(lo_t: float, hi_t: float) -> str:
+    if lo_t > 0 and hi_t < math.inf:
+        return f"{lo_t:g}–{hi_t:g}"
+    return f"< {hi_t:g}" if hi_t < math.inf else f">= {lo_t:g}"
+
+
+def within_band_rho(pts, edges, ky="f3log") -> list[tuple[str, int, float, float]]:
+    out = []
+    for lo_t, hi_t in zip(edges, edges[1:]):
+        band = [p for p in pts if lo_t <= p["trt"] < hi_t]
+        if len(band) >= 5:
+            r, pv = rho([p["att"] for p in band], [p[ky] for p in band])
+            out.append((band_label(lo_t, hi_t), len(band), r, pv))
+    return out
+
+
+def log_view(pts):
+    """Copies with g = -f3_log (the minimised form) for the generic 2-D helpers."""
+    return [dict(p, g=-p["f3log"]) for p in pts]
+
+
+def cmd_report_log(a) -> None:
+    if spearmanr is None:
+        raise SystemExit("the report needs scipy (spearmanr, mannwhitneyu)")
+    net, ref, ref_path = load_instance(a.name)
+    runs = load_runs(a.folder)
+    for need in ("2obj", "3obj_log"):
+        if need not in runs:
+            raise SystemExit(f"{a.folder}: no {need} runs")
+    cfg = runs["3obj_log"][min(runs["3obj_log"])]["config"]
+    score = Scorer(net, ref, cfg["min_len"], cfg["max_len"])
+    s0 = score.spec(1.0, 0.9)
+    lb_att, mst = lower_bounds(net)
+    width, lo = a.bin_width, math.floor(lb_att * 2) / 2
+    ub = log_mean(accessibility_upper_bound(net, s0.opportunities, s0.beta), s0.population)[0]
+    seeds = sorted(set(runs["2obj"]) & set(runs["3obj_log"]))
+    names = [v for v in ("2obj", "3obj", "3obj_pop200", "3obj_log", "3obj_log_pop200") if v in runs]
+    # Scored with guard 0.9 only to flag points that would fail it; f3_log, Theil, Abar and
+    # worst20 do not depend on the guard.
+    V = {v: scored_fronts(runs, v, seeds, score, 1.0, 0.9) for v in names}
+    label = {"2obj": "2obj", "3obj": "Theil, pop 100", "3obj_pop200": "Theil, pop 200",
+             "3obj_log": "log, pop 100", "3obj_log_pop200": "log, pop 200"}
+    rr = score(ref["ref_solution"]["routes"])
+    L = V["3obj_log"]
+
+    # ---- 0. reference
+    print(f"## {a.name}: f3_log experiment, {cfg['routes']} routes, {cfg['min_len']}–{cfg['max_len']} stops, "
+          f"{cfg['gens']} generations, seeds {seeds[0]}–{seeds[-1]}\n")
+    print(f"- beta {s0.beta:.5f}; f3_log upper bound (street times, no transfers) {ub:.5f}, "
+          f"EDE {math.exp(ub):.1f}; R_ref reaches {100 * math.exp(rr['f3log'] - ub):.1f}% of that EDE")
+    print("\n| Route set | ATT | TRT | f3_log | EDE | Theil | Abar | worst20 | worst20 / Abar |")
+    print("|---|---|---|---|---|---|---|---|---|")
+    rows = [("R_ref", ref["ref_solution"]["routes"])]
+    if a.name == "mandl":
+        rows.append(("Mumford (2013) Table III, 6 routes, best passenger",
+                     [[int(x) - 1 for x in r.split("-")] for r in MUMFORD13_MANDL6_PASSENGER]))
+    for lab, routes in rows:
+        q = score(routes)
+        print(f"| {lab} | {q['att']:.3f} | {q['trt']:.0f} | {q['f3log']:.5f} | {math.exp(q['f3log']):.1f} | "
+              f"{q['theil']:.5f} | {q['abar']:.1f} | {q['worst20']:.1f} | {q['worst20'] / q['abar']:.3f} |")
+
+    # ---- 1. conflict
+    print(f"\n### 1. Conflict check on the log fronts (pop 100). f3_log is maximised, so a POSITIVE "
+          f"rho(ATT, f3_log) is a conflict (lower ATT goes with lower f3_log).\n")
+    print("| Seed | Front | rho(ATT, f3_log) | p | rho(TRT, f3_log) | rho(ATT, TRT) | rho(f3_log, worst20) "
+          "| rho(f3_log, Theil) | best-ATT point is the best-f3_log point |")
+    print("|---" * 9 + "|")
+    st = []
+    for sd in seeds:
+        P = L[sd]
+        r1, p1 = rho([q["att"] for q in P], [q["f3log"] for q in P])
+        r2, _ = rho([q["trt"] for q in P], [q["f3log"] for q in P])
+        r3, _ = rho([q["att"] for q in P], [q["trt"] for q in P])
+        r4, _ = rho([q["f3log"] for q in P], [q["worst20"] for q in P])
+        r5, _ = rho([q["f3log"] for q in P], [q["theil"] for q in P])
+        same = min(P, key=lambda q: (q["att"], -q["f3log"])) is max(P, key=lambda q: (q["f3log"], -q["att"]))
+        st.append((len(P), r1, r2, r3, r4, r5, same))
+        print(f"| {sd} | {len(P)} | {r1:+.3f} | {fmt_p(p1)} | {r2:+.3f} | {r3:+.3f} | {r4:+.3f} | {r5:+.3f} | "
+              f"{'yes' if same else 'no'} |")
+    print(f"| median | {med(x[0] for x in st):.0f} | {med(x[1] for x in st):+.3f} | | {med(x[2] for x in st):+.3f} | "
+          f"{med(x[3] for x in st):+.3f} | {med(x[4] for x in st):+.3f} | {med(x[5] for x in st):+.3f} | "
+          f"{sum(x[6] for x in st)} of {len(st)} |")
+    for v in ("3obj_log", "3obj_log_pop200"):
+        if v not in V:
+            continue
+        pts = [q for sd in V[v] for q in V[v][sd]]
+        edges = trt_edges(pts, a.trt_bands)
+        print(f"\nWithin TRT bands, pooled {label[v]} points (rho(ATT, f3_log); positive = conflict):\n")
+        print("| TRT band | Points | rho(ATT, f3_log) | p |")
+        print("|---|---|---|---|")
+        for lab, n, r, pv in within_band_rho(pts, edges):
+            print(f"| {lab} | {n} | {r:+.3f} | {fmt_p(pv)} |")
+        print(f"\nPoints non-dominated in (ATT, f3_log) alone, ignoring TRT ({label[v]}): a single point means "
+              f"no ATT-f3_log trade-off.\n")
+        print("| Seed | Points | ATT range | f3_log range | EDE spread | TRT range |")
+        print("|---|---|---|---|---|---|")
+        for sd in seeds:
+            if sd not in V[v]:
+                continue
+            nd = nondominated_2d(log_view(V[v][sd]), "att", "g")
+            print(f"| {sd} | {len(nd)} | {nd[0]['att']:.3f}–{nd[-1]['att']:.3f} | "
+                  f"{nd[0]['f3log']:.5f}–{nd[-1]['f3log']:.5f} | {ede_pct(nd[-1]['f3log'] - nd[0]['f3log']):.2f}% | "
+                  f"{min(q['trt'] for q in nd):.0f}–{max(q['trt'] for q in nd):.0f} |")
+
+    # ---- 2. standard vs proposed
+    pooled = [q for v in ("2obj", "3obj_log", "3obj_log_pop200") if v in V for sd in V[v] for q in V[v][sd]]
+    worst_g = max(-q["f3log"] for q in pooled)
+    covering = (1.1 * max(q["att"] for q in pooled), 1.1 * max(q["trt"] for q in pooled),
+                worst_g + 0.1 * (worst_g + ub))
+    ideal = (lb_att, mst, -ub)
+    stored = (ref or {}).get("hv3_log")
+    hv_ref = tuple(stored["ref"]) if stored and not a.store_hv_ref else covering
+    if a.store_hv_ref:
+        ref["hv3_log"] = {"ideal": list(ideal), "ref": list(covering),
+                          "rule": "objectives (ATT, TRT, -f3_log); ideal = (LB_ATT, MST weight, -f3_log upper "
+                                  "bound with street times); ref = 1.1 x worst ATT and TRT, worst -f3_log + 0.1 x "
+                                  f"(worst - ideal), over the 2obj and log fronts of {a.folder}"}
+        with open(ref_path, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(ref, f, indent=1)
+            f.write("\n")
+        print(f"\n(stored the covering f3_log HV reference in {ref_path})")
+
+    def hv_log(pts):
+        return hypervolume_3d(normalise([(q["att"], q["trt"], -q["f3log"]) for q in pts], ideal, hv_ref), (1, 1, 1))
+
+    t3 = (ref or {}).get("hv3")
+
+    def hv_theil(pts):      # Theil space: only points that pass the 0.9 guard are feasible there
+        if not t3:
+            return math.nan
+        return hypervolume_3d(normalise([(q["att"], q["trt"], q["theil"]) for q in pts if q["feasible"]],
+                                        t3["ideal"], t3["ref"]), (1, 1, 1))
+
+    ref2, src2 = HV2_REF.get(a.name), "docs/convergence.md"
+    if ref2 is None:
+        ref2 = (round(1.1 * max(q["att"] for q in pooled), 4), round(1.1 * max(q["trt"] for q in pooled), 2))
+        src2 = "1.1 x worst over the 2obj and log fronts"
+    out_log = sum(not all(x < r for x, r in zip((q["att"], q["trt"], -q["f3log"]), hv_ref)) for q in pooled)
+    print(f"\n### 2. Standard (2obj) vs proposed (log)\n")
+    print(f"f3_log 3-D HV on (ATT, TRT, -f3_log): ideal ({ideal[0]:.4f}, {ideal[1]:g}, {ideal[2]:.5f}) -> 0, "
+          f"reference ({hv_ref[0]:.4f}, {hv_ref[1]:.2f}, {hv_ref[2]:.5f}) -> 1; {out_log} points outside. The guard "
+          f"is off, so every 2obj point is feasible here.\n")
+    print("| Seed | 2obj HV_log | log pop 100 HV_log | log pop 200 HV_log | Theil pop 100 HV_log |")
+    print("|---|---|---|---|---|")
+    H = {v: [hv_log(V[v][sd]) for sd in seeds if sd in V[v]] for v in V}
+    for k, sd in enumerate(seeds):
+        cells = [f"{H[v][k]:.4f}" if v in H and k < len(H[v]) else "–" for v in ("2obj", "3obj_log",
+                                                                                 "3obj_log_pop200", "3obj")]
+        print(f"| {sd} | " + " | ".join(cells) + " |")
+    print(f"\nMedian HV_log: 2obj {med(H['2obj']):.4f}, log pop 100 {med(H['3obj_log']):.4f} "
+          f"({100 * (med(H['3obj_log']) / med(H['2obj']) - 1):+.1f}%, p = {fmt_p(mwu(H['2obj'], H['3obj_log']))})"
+          + (f", log pop 200 {med(H['3obj_log_pop200']):.4f}" if "3obj_log_pop200" in H else "")
+          + (f", Theil pop 100 {med(H['3obj']):.4f}" if "3obj" in H else "") + ".")
+
+    print(f"\nPer ATT bin of width {width}: per-seed maximum f3_log, median over seeds; EDE gain = "
+          f"exp(log - 2obj) - 1.\n")
+    print("| ATT bin | 2obj seeds | 2obj max f3_log | log seeds | log max f3_log | EDE gain | p (MWU) "
+          "| worst20 2obj / log | TRT 2obj / log |")
+    print("|---" * 9 + "|")
+    nb = int(math.ceil((max(q["att"] for q in pooled) - lo) / width))
+    gains = []
+    for b in range(nb):
+        lo_b, hi_b = lo + b * width, lo + (b + 1) * width
+
+        def best_in(fronts):
+            out = {}
+            for sd, pts in fronts.items():
+                inb = [q for q in pts if lo_b <= q["att"] < hi_b]
+                if inb:
+                    out[sd] = max(inb, key=lambda q: q["f3log"])
+            return out
+        b2, b3 = best_in(V["2obj"]), best_in(L)
+        if not (b2 or b3):
+            continue
+        gains += [b3[sd]["f3log"] - b2[sd]["f3log"] for sd in b3 if sd in b2]
+        m2, m3 = med(q["f3log"] for q in b2.values()), med(q["f3log"] for q in b3.values())
+        print(f"| {lo_b:.1f}–{hi_b:.1f} | {len(b2)} | {m2:.5f} | {len(b3)} | {m3:.5f} | "
+              f"{ede_pct(m3 - m2) if b2 and b3 else math.nan:+.2f}% | "
+              f"{fmt_p(mwu([q['f3log'] for q in b2.values()], [q['f3log'] for q in b3.values()]))} | "
+              f"{med(q['worst20'] for q in b2.values()):.1f} / {med(q['worst20'] for q in b3.values()):.1f} | "
+              f"{med(q['trt'] for q in b2.values()):.0f} / {med(q['trt'] for q in b3.values()):.0f} |")
+    print(f"\nMedian matched-ATT EDE gain, seed by seed over bins where both exist: {ede_pct(med(gains)):+.2f}%")
+    for att_tol, trt_tol in ((0.0, 0.0), (0.01, 0.05)):
+        hits, tot, gl = 0, 0, []
+        for sd in seeds:
+            for q in V["2obj"][sd]:
+                tot += 1
+                c = [r["f3log"] for r in L[sd] if r["att"] <= q["att"] * (1 + att_tol) + 1e-9
+                     and r["trt"] <= q["trt"] * (1 + trt_tol) + 1e-9]
+                if c:
+                    hits += 1
+                    gl.append(max(c) - q["f3log"])
+        print(f"2obj points with a same-seed log point at ATT <= {100 * (1 + att_tol):g}% and TRT <= "
+              f"{100 * (1 + trt_tol):g}% of theirs: {hits} of {tot}; median EDE gain there {ede_pct(med(gl)):+.2f}%"
+              f" (share with a gain > 0: {sum(g > 1e-12 for g in gl)} of {len(gl)})")
+
+    # ---- 3. worst-served
+    w_ref = rr["worst20"]
+    print(f"\n### 3. Does the best-equity network lift the worst-served 20%? (R_ref: worst20 {w_ref:.1f}, "
+          f"Abar {rr['abar']:.1f}, Theil {rr['theil']:.5f}, f3_log {rr['f3log']:.5f})\n")
+    print("| Seed | best-f3_log network: ATT | TRT | EDE vs R_ref | Theil / R_ref | Abar / R_ref | worst20 / R_ref "
+          "| passes 0.9 guard | best worst20 / R_ref: 2obj | Theil | log | log pop 200 |")
+    print("|---" * 12 + "|")
+    lifts = []
+    for sd in seeds:
+        b = max(L[sd], key=lambda q: q["f3log"])
+        lifts.append(b["worst20"] / w_ref)
+        bw = [max(q["worst20"] for q in V[v][sd]) / w_ref if v in V and sd in V[v] else math.nan
+              for v in ("2obj", "3obj", "3obj_log", "3obj_log_pop200")]
+        print(f"| {sd} | {b['att']:.3f} | {b['trt']:.0f} | {ede_pct(b['f3log'] - rr['f3log']):+.2f}% | "
+              f"{b['theil'] / rr['theil']:.3f} | {b['abar'] / rr['abar']:.3f} | {b['worst20'] / w_ref:.3f} | "
+              f"{'yes' if b['feasible'] else 'no'} | " + " | ".join(f"{x:.3f}" for x in bw) + " |")
+    allL = [q for sd in seeds for q in L[sd]]
+    print(f"\nPooled log points: rho(f3_log, worst20) {rho([q['f3log'] for q in allL], [q['worst20'] for q in allL])[0]:+.3f}, "
+          f"rho(f3_log, Abar) {rho([q['f3log'] for q in allL], [q['abar'] for q in allL])[0]:+.3f}, "
+          f"rho(f3_log, Theil) {rho([q['f3log'] for q in allL], [q['theil'] for q in allL])[0]:+.3f}.")
+
+    # ---- 4. log vs Theil, pop 100 vs 200
+    print("\n### 4. Fronts compared: Theil vs log, pop 100 vs 200 (medians over seeds of per-seed values)\n")
+    print("| Variant | Seeds | Front | ATT range | TRT range | min Abar / R_ref | fail 0.9 guard | best ATT | best TRT "
+          "| best Theil | best EDE vs R_ref | best worst20 / R_ref | 2-D HV | HV Theil space | HV log space |")
+    print("|---" * 15 + "|")
+    comp = {}
+    for v in names:
+        F = V[v]
+        ss = sorted(F)
+        row = {
+            "front": [len(F[sd]) for sd in ss],
+            "fail": [sum(not q["feasible"] for q in F[sd]) / len(F[sd]) for sd in ss],
+            "abar": [min(q["abar"] for q in F[sd]) / rr["abar"] for sd in ss],
+            "batt": [min(q["att"] for q in F[sd]) for sd in ss],
+            "btrt": [min(q["trt"] for q in F[sd]) for sd in ss],
+            "bth": [min(q["theil"] for q in F[sd]) for sd in ss],
+            "bede": [max(q["f3log"] for q in F[sd]) - rr["f3log"] for sd in ss],
+            "bw": [max(q["worst20"] for q in F[sd]) / w_ref for sd in ss],
+            "hv2": [hypervolume_2d([(q["att"], q["trt"]) for q in F[sd]], ref2) for sd in ss],
+            "hvt": [hv_theil(F[sd]) for sd in ss],
+            "hvl": [hv_log(F[sd]) for sd in ss],
+        }
+        comp[v] = row
+        allp = [q for sd in ss for q in F[sd]]
+        print(f"| {label[v]} | {len(ss)} | {med(row['front']):.0f} | {min(q['att'] for q in allp):.3f}–"
+              f"{max(q['att'] for q in allp):.3f} | {min(q['trt'] for q in allp):.0f}–{max(q['trt'] for q in allp):.0f} | "
+              f"{med(row['abar']):.3f} | {100 * med(row['fail']):.0f}% | {med(row['batt']):.3f} | {med(row['btrt']):.0f} | "
+              f"{med(row['bth']):.5f} | {ede_pct(med(row['bede'])):+.2f}% | {med(row['bw']):.3f} | {med(row['hv2']):.1f} | "
+              f"{med(row['hvt']):.4f} | {med(row['hvl']):.4f} |")
+    print(f"\n2-D HV reference {ref2} ({src2}). HV Theil space uses the stored Theil reference and only the points "
+          f"that pass the 0.9 guard.")
+    for x, y in (("3obj", "3obj_log"), ("3obj_pop200", "3obj_log_pop200"), ("3obj_log", "3obj_log_pop200"),
+                 ("3obj", "3obj_pop200")):
+        if x in comp and y in comp:
+            print(f"- {label[x]} vs {label[y]}: Mann-Whitney p for 2-D HV {fmt_p(mwu(comp[x]['hv2'], comp[y]['hv2']))}, "
+                  f"HV Theil space {fmt_p(mwu(comp[x]['hvt'], comp[y]['hvt']))}, "
+                  f"HV log space {fmt_p(mwu(comp[x]['hvl'], comp[y]['hvl']))}, "
+                  f"best worst20 {fmt_p(mwu(comp[x]['bw'], comp[y]['bw']))}")
+    for v in ("3obj", "3obj_pop200", "3obj_log", "3obj_log_pop200"):
+        if v in runs:
+            secs = [runs[v][sd]["seconds"] for sd in runs[v]]
+            print(f"- {label[v]}: run time {min(secs):.0f}–{max(secs):.0f} s")
+
+    # ---- convergence
+    gens = [g for g in (25, 50, 100, 200, 300, 500, 1000, 2000) if g <= cfg["gens"]]
+    print("\nBest f3_log on the front by generation (median over seeds; EDE vs R_ref):\n")
+    print("| Variant | " + " | ".join(str(g) for g in gens) + " |")
+    print("|---" * (len(gens) + 1) + "|")
+    for v in ("3obj_log", "3obj_log_pop200"):
+        if v in runs:
+            vals = [[runs[v][sd]["history"][g]["best_equity"] for sd in runs[v]] for g in gens]
+            print(f"| {label[v]} | " + " | ".join(f"{med(x):.5f} ({ede_pct(med(x) - rr['f3log']):+.2f}%)"
+                                                for x in vals) + " |")
+
+    # ---- plots
+    if a.plot:
+        from tndp.plots import LOG_LABEL, plot_equity_tradeoff
+        plot_equity_tradeoff([(q["att"], q["trt"], q["f3log"], q["worst20"]) for q in allL], a.plot,
+                             comparison=[(q["att"], q["trt"], q["f3log"], q["worst20"])
+                                         for sd in seeds for q in V["2obj"][sd]],
+                             title=f"{a.name.capitalize()}: ATT against f3_log, final fronts of {len(seeds)} seeds",
+                             labels=("ATT, TRT, f3_log", "ATT, TRT (f3_log evaluated afterwards)"),
+                             f3_label=LOG_LABEL)
+        print(f"\n(plot: {a.plot})")
+    if a.plot_compare and "3obj" in V:
+        from tndp.plots import plot_front_comparison
+        plot_front_comparison({label[v]: [(q["att"], q["trt"], q["worst20"]) for sd in seeds for q in V[v][sd]]
+                               for v in ("3obj", "3obj_log")},
+                              a.plot_compare, w_ref,
+                              title=f"{a.name.capitalize()}: Theil and log fronts (pop 100, {len(seeds)} seeds)")
+        print(f"(plot: {a.plot_compare})")
+
+    # ---- 5. sensitivity
+    sens = [v for v in ("3obj_log", "3obj_log_beta0.5", "3obj_log_beta2", "3obj_log_guard0.9") if v in runs]
+    sseeds = sorted(set.intersection(*(set(runs[v]) for v in sens)) & set(runs["2obj"])) if sens else []
+    if len(sens) > 1 and sseeds:
+        print(f"\n### 5. Sensitivity (seeds {sseeds[0]}–{sseeds[-1]}); 2obj fronts and R_ref re-scored with each "
+              f"variant's beta\n")
+        print("| Variant | beta | guard | Front | rho(ATT, f3_log) per seed | within-band rho range | ATT range "
+              "| TRT range | best EDE vs R_ref | best worst20 / R_ref | best-f3_log net: worst20 / R_ref "
+              "| matched-ATT EDE gain |")
+        print("|---" * 12 + "|")
+        for v in sens:
+            info = variant_info(v)
+            sc, gd = info["scale"], max(info["guard"], 0.0)
+            P = scored_fronts(runs, v, sseeds, score, sc, 0.9)
+            Q = scored_fronts(runs, "2obj", sseeds, score, sc, 0.9)
+            rq = score(ref["ref_solution"]["routes"], sc, 0.9)
+            allv = [q for sd in sseeds for q in P[sd]]
+            wb = [r for _, _, r, _ in within_band_rho(allv, trt_edges(allv, None))]
+            g2 = []
+            for sd in sseeds:
+                for b in range(nb):
+                    lo_b, hi_b = lo + b * width, lo + (b + 1) * width
+                    m3 = [q["f3log"] for q in P[sd] if lo_b <= q["att"] < hi_b]
+                    m2 = [q["f3log"] for q in Q[sd] if lo_b <= q["att"] < hi_b]
+                    if m3 and m2:
+                        g2.append(max(m3) - max(m2))
+            bests = [max(P[sd], key=lambda q: q["f3log"]) for sd in sseeds]
+            print(f"| {v} | {score.spec(sc, 0.9).beta:.4f} | {gd:g} | {med(len(P[sd]) for sd in sseeds):.0f} | "
+                  + ", ".join(f"{rho([q['att'] for q in P[sd]], [q['f3log'] for q in P[sd]])[0]:+.2f}" for sd in sseeds)
+                  + f" | {min(wb):+.2f} to {max(wb):+.2f} | {min(q['att'] for q in allv):.3f}–{max(q['att'] for q in allv):.3f} | "
+                  f"{min(q['trt'] for q in allv):.0f}–{max(q['trt'] for q in allv):.0f} | "
+                  f"{ede_pct(max(q['f3log'] for q in allv) - rq['f3log']):+.2f}% | "
+                  f"{max(q['worst20'] for q in allv) / rq['worst20']:.3f} | "
+                  + ", ".join(f"{b['worst20'] / rq['worst20']:.3f}" for b in bests)
+                  + f" | {ede_pct(med(g2)):+.2f}% |")
+        pool = [q["routes"] for sd in seeds for v in ("2obj", "3obj_log") for q in runs[v][sd]["front"]]
+        base = [score(r)["f3log"] for r in pool]
+        print(f"\nDoes beta change the f3_log ranking? Spearman rho with f3_log at the default beta over the "
+              f"{len(pool)} route sets of the 2obj and log fronts:")
+        for sc in (0.5, 2.0):
+            print(f"- beta x {sc:g}: rho {rho(base, [score(r, sc, 0.9)['f3log'] for r in pool])[0]:+.3f}")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -612,9 +982,18 @@ def main():
     q.add_argument("--plot", help="write the ATT-f3 trade-off plot here")
     q.add_argument("--store-hv-ref", action="store_true",
                    help="store the covering 3-D HV reference of this folder in data/<name>_equity_ref.json")
+    q = sub.add_parser("report-log")
+    q.add_argument("folder")
+    q.add_argument("--name", required=True)
+    q.add_argument("--bin-width", type=float, default=0.5, help="ATT bin width (minutes)")
+    q.add_argument("--trt-bands", help="inner TRT band edges (default: six equal-count bands)")
+    q.add_argument("--plot", help="write the ATT-f3_log trade-off plot here")
+    q.add_argument("--plot-compare", help="write the Theil-vs-log front comparison plot here")
+    q.add_argument("--store-hv-ref", action="store_true",
+                   help="store the covering f3_log HV reference (hv3_log) in data/<name>_equity_ref.json")
     a = p.parse_args()
     sys.stdout.reconfigure(line_buffering=True)
-    {"ref": cmd_ref, "run": cmd_run, "report": cmd_report}[a.cmd](a)
+    {"ref": cmd_ref, "run": cmd_run, "report": cmd_report, "report-log": cmd_report_log}[a.cmd](a)
 
 
 if __name__ == "__main__":

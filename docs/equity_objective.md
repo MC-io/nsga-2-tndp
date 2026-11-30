@@ -1,8 +1,24 @@
-# Equity objective f3: Theil index of accessibility
+# Equity objective f3: Theil index and mean log accessibility
 
 A third objective that measures how unevenly access to opportunities is spread over the zones, added to ATT and TRT. Option `--objectives att,trt,equity`; the default `att,trt` is unchanged and bit-identical to the code before this change.
 
-**Summary (Mandl, 6 routes, 2–8 stops, pop 100, 300 generations, seeds 1–10)**
+There are two measures:
+- `--equity theil` (default): the Theil index, minimised, with an accessibility guard on by default. Sections 4–5.
+- `--equity log`: f3_log, the mean log accessibility, maximised, with the guard off by default. Section 6.
+
+Both measures, mean accessibility Ā and worst20 are computed and reported for every solution, whichever one is optimised.
+
+**f3_log in one paragraph (Mandl 300 and Mumford0 1000 generations, seeds 1–10, pop 100 and 200).** f3_log does **not** behave as an equity objective on these instances; it behaves as a second efficiency objective.
+- It equals ln Ā − MLD (mean log deviation). Across the fronts ln Ā varies 10× (Mandl) to 23× (Mumford0) more than MLD, so f3_log is almost exactly mean accessibility: ρ(f3_log, Ā) = +0.999 and +1.000.
+- **No conflict with ATT at equal route time.** Within every TRT band ρ(ATT, f3_log) is negative, −0.41 to −0.95 (Mandl) and −0.97 to −0.98 (Mumford0), so a lower ATT goes with a *higher* f3_log. The (ATT, f3_log) trade-off sets have 1–4 points spanning at most 0.24% of the equally-distributed-equivalent accessibility (EDE).
+- **The best-equity network does not lift the worst-served 20%.** Its worst20 is 0.98–1.02 × R_ref (median 1.002 on Mandl, 1.004 on Mumford0). In 6 of 10 seeds on both instances it is simply the best-ATT network.
+- **Compared with the Theil fronts,** the log fronts are essentially the 2-objective fronts:
+  - they span the full TRT range, including the 20% (Mandl) and 56% (Mumford0) of points that the 0.9 guard would reject;
+  - their 2-D (ATT, TRT) hypervolume is 6% (Mandl) and 23% (Mumford0) higher than Theil's;
+  - but the Theil fronts reach lower inequality (Theil 0.0152 vs 0.0209 on Mandl, 0.0018 vs 0.0055 on Mumford0) and serve the worst 20% better (best worst20 1.022 vs 1.005 and 1.024 vs 1.006 × R_ref, p ≤ 0.001).
+- **Population 200** keeps the front from being capped (194–200 points instead of 100). It raises the 3-D hypervolume of both formulations: Theil +3.4% (Mandl) and +8.2% (Mumford0), log +1.1% and +2.5%. This costs 2× the evaluations and 2–3× the run time, and leaves the conclusions above unchanged.
+
+**Theil summary (Mandl, 6 routes, 2–8 stops, pop 100, 300 generations, seeds 1–10)**
 - **f3 conflicts with ATT, but the conflict is hidden by TRT.** Over the whole 3-objective front ρ(ATT, f3) is +0.38 (median), because high-TRT networks are good at both. Within a TRT band, ρ(ATT, f3) is −0.49 to −0.97 for every band above TRT 100. Each front holds 10–17 points that trade ATT against f3 alone: from best ATT (about 10.25) to best f3 (ATT about 11.3) costs about 1 minute of ATT (median +10%) and buys about 22% lower f3 (median). f3 conflicts strongly with TRT (ρ −0.83).
 - **The standard formulation leaves equity on the table, but mostly at a price in TRT.** At matched ATT the 3-objective fronts reach 13–44% lower f3 (median 31%, all bins p ≤ 0.04), using more route time. At no worse ATT and TRT only 22 of 568 standard-front points have a lower-f3 counterpart (median −2.6%). Allowing ATT +1% and TRT +5%, 419 of 568 do (median −10.7%).
 - **Lower f3 comes from levelling down the over-served zones, not from lifting the worst-served.** The lowest-f3 network of every seed has f3 26–28% below R_ref, but its mean accessibility is 92–93% of R_ref, close to the guard floor, and its worst-served 20% are at 0.98–1.00 of R_ref. The 3-objective fronts do contain networks that serve the worst 20% better (best: 1.014–1.028 × R_ref, against 0.989–1.018 on the standard fronts), but those are not the low-f3 ones.
@@ -38,34 +54,39 @@ For a route set R and zones (nodes) z, k:
 | Decay β | ln 2 / (demand-weighted median street shortest-path time), once per instance |
 | Guard | Ā(R) ≥ guard · Ā(R_ref); shortfall max(0, guard·Ā_ref − Ā)/(guard·Ā_ref) is added to the violation |
 | Reported only | worst20: mean accessibility of the worst-served 20% of the population |
+| **f3_log** (`--equity log`, maximised) | (1/P) Σ_z p_z ln A_z = ln EDE |
+| Per-zone contribution (log) | (p_z/P) ln A_z, with Σ_z = f3_log |
+| EDE | exp(f3_log): Atkinson's equally-distributed-equivalent accessibility with inequality aversion ε = 1, the population-weighted geometric mean of A_z |
 
 Notes on the definition:
 - f3 is the population-weighted Theil T index. It is ≥ 0, and 0 exactly when every populated zone has the same accessibility. It is scale-free: multiplying all A_z by a constant leaves it unchanged.
 - c_z is negative for zones below the mean and positive above it. A negative c_z marks an under-served zone, a large positive one an over-served zone. The contributions are exported per solution: `zone_contributions.csv` and `f3_zone_contributions` in `pareto_front.json` (main.py), and in the run files of `tools/equity_experiment.py`.
 - **Demand-weighted median:** over ordered pairs (i, j) with d_ij > 0, the smallest time t such that pairs with street time ≤ t carry at least half of all demand. An opportunity at the median trip time is weighted ½, at twice the median ¼.
 - **worst20:** zones sorted by A_z, population taken from the bottom up to 20% of P (the boundary zone partially), and the population-weighted mean A over that group.
+- **f3_log** = ln Ā − MLD, where MLD = (1/P) Σ p_z ln(Ā/A_z) is the mean log deviation (Theil L). It rewards a higher mean and a more equal spread at the same time. Raising any populated zone's A_z raises f3_log, which Theil does not guarantee: raising the best-served zone raises Theil, so Theil gets worse. There is therefore no levelling-down incentive, and the guard is off by default with `--equity log`. Internally NSGA-II minimises −f3_log. Differences in f3_log are reported as EDE changes, exp(Δ) − 1.
 
 ## 2. Assumptions
 
 - **Proxies.** There are no zone populations or land-use data, so population is outgoing demand and opportunities are attracted demand. The Mandl and Mumford0 demand matrices are **symmetric**, so on both instances p_z = O_z exactly. Accessibility then measures how much of the other zones' "trip mass" a zone reaches, weighted by its own trip mass.
 - **Zones without demand.** Mandl node 14 (0-based) has no demand at all, so p_14 = O_14 = 0. It carries no weight in f3, Ā or worst20 and is no opportunity for others. Its A_z is 0 in the exported tables because its row of τ is not computed.
 - **Travel time.** τ is exactly the time the ATT objective uses: in-vehicle time plus the 5-minute transfer penalty, with no waiting time, frequencies or capacity.
-- **Unreachable pairs** have τ = ∞ and contribute exp(−∞) = 0 to A_z. There is no other special case. They cannot occur in a feasible route set: feasibility already requires every node to be covered and the route set to be connected, so every pair is reachable. They only appear in infeasible solutions, whose objectives are not compared (Deb's constrained domination ranks those by violation).
+- **Unreachable pairs** have τ = ∞ and contribute exp(−∞) = 0 to A_z. There is no other special case for Theil. For f3_log, a populated zone with A_z = 0 gives ln 0 = −∞ (objective +∞); zones with p_z = 0 contribute 0. They cannot occur in a feasible route set: feasibility already requires every node to be covered and the route set to be connected, so every pair is reachable. They only appear in infeasible solutions, whose objectives are not compared (Deb's constrained domination ranks those by violation).
 - **β** is computed from the street graph, not from the route set, so it is the same for all solutions: Mandl median 10 min, β = 0.06931; Mumford0 median 13 min, β = 0.05332. It is stored in `data/<name>_equity_ref.json` and can be overridden with `--beta`.
-- **Guard and R_ref.** R_ref is the best-ATT solution of a standard 2-objective run: seed 1, `--operators random`, pop 100, and the generation budget below. It is saved in `data/<name>_equity_ref.json`. Ā_ref is **recomputed from R_ref's routes with the β in use**, so the guard stays consistent when β is overridden. `--guard` (default 0.9) sets the factor, and 0 turns the guard off.
+- **Guard and R_ref.** R_ref is the best-ATT solution of a standard 2-objective run: seed 1, `--operators random`, pop 100, and the generation budget below. It is saved in `data/<name>_equity_ref.json`. Ā_ref is **recomputed from R_ref's routes with the β in use**, so the guard stays consistent when β is overridden. `--guard` sets the factor (default 0.9 with `--equity theil`, off with `--equity log`), and 0 turns the guard off.
   - Mandl: 300 generations, the upper end of the 200–300 recommended in `docs/convergence.md`. R_ref has ATT 10.281, TRT 177, Ā 6148.03.
   - Mumford0: `docs/convergence.md` has no budget, so one was measured here (section 5): 1000 generations.
 - **Population size.** Kept at 100, as in the 2-objective experiments. The 3-objective front fills the whole population from about generation 30. After that, crowding truncation decides which non-dominated points survive, so the fronts below are capped at 100 points. Pop 200 would keep a denser front (see `docs/convergence.md`, section 2).
-- **3-D hypervolume.** Exact, by slicing along f3 and summing 2-D hypervolumes (`tndp.nsga2.hypervolume_3d`, O(n² log n)). It is computed on normalised objectives: the ideal point (LB_ATT, LB_TRT, 0) maps to 0 and one fixed covering reference point per instance maps to 1, so HV is the dominated share of that box. LB_ATT is the demand-weighted street shortest-path time. LB_TRT is the minimum spanning tree weight: a feasible route set's links form a connected spanning subgraph, so its TRT is at least the MST weight. Both points are stored in `data/<name>_equity_ref.json` (`hv3`). The `hypervolume` column of `history.csv` in 3-objective mode uses the per-run, unnormalised reference, like the 2-objective one, and is not comparable across runs.
+- **3-D hypervolume.** Exact, by slicing along f3 and summing 2-D hypervolumes (`tndp.nsga2.hypervolume_3d`, O(n² log n)). It is computed on normalised objectives: the ideal point (LB_ATT, LB_TRT, 0) maps to 0 and one fixed covering reference point per instance maps to 1, so HV is the dominated share of that box. LB_ATT is the demand-weighted street shortest-path time. LB_TRT is the minimum spanning tree weight: a feasible route set's links form a connected spanning subgraph, so its TRT is at least the MST weight. Both points are stored in `data/<name>_equity_ref.json` (`hv3`).
+  - For f3_log the third objective is −f3_log. Its ideal is −(f3_log of the street-time upper bound of A_z: shortest street paths, no transfers), which no route set can reach. Its reference is the worst −f3_log + 10% of (worst − ideal), because 1.1 × a negative value would lie inside the front. This point is stored as `hv3_log`. The `hypervolume` column of `history.csv` in 3-objective mode uses the per-run, unnormalised reference, like the 2-objective one, and is not comparable across runs.
 
 ## 3. Implementation and verification
 
-- `tndp/equity.py`: `accessibility`, `theil` (f3, c_z, Ā), `worst_served`, `guard_shortfall`, `default_beta`/`median_street_time`, and `make_spec`, which builds the `EquitySpec` and recomputes Ā_ref for the given β.
-- `tndp/evaluation.py`: `evaluate(..., equity=spec)` adds f3 and the guard shortfall. Without a spec, the code path and every result are unchanged. `Evaluation.objectives` is (ATT, TRT) or (ATT, TRT, f3).
+- `tndp/equity.py`: `accessibility`, `theil` (f3, c_z, Ā), `log_mean` (f3_log and its contributions), `accessibility_upper_bound`, `worst_served`, `guard_shortfall`, `default_beta`/`median_street_time`, and `make_spec(..., measure)`, which builds the `EquitySpec` and recomputes Ā_ref for the given β.
+- `tndp/evaluation.py`: `evaluate(..., equity=spec)` adds the guard shortfall and computes `theil`, `f3_log`, `abar` and `worst20` for every solution. `equity`/`equity_contrib` hold the optimised measure. Without a spec, the code path and every result are unchanged. `Evaluation.objectives` is (ATT, TRT), (ATT, TRT, Theil) or (ATT, TRT, −f3_log). The refactor leaves Theil runs bit-identical: a fresh Mandl seed-1 Theil run reproduces the stored front exactly.
 - `tndp/nsga2.py`: `NSGA2Config.equity`. Sorting and crowding were already generic in the number of objectives. `history.csv` gets a `best_equity` column in 3-objective mode only. Adds `hypervolume_3d` and `normalise`.
-- `main.py`: `--objectives`, `--beta`, `--guard`, `--equity-ref`. 3-objective runs also write f3/Ā/worst20 columns, `zone_contributions.csv` and `equity_tradeoff.png`, and print the best-for-equity solution.
-- `tools/equity_experiment.py`: `ref` (builds R_ref), `run` (variants × seeds, in parallel), `report` (all tables below, the plot, and `--store-hv-ref`). The report **re-evaluates** every stored route set under the spec it is compared under. The stored 3-objective values match the re-evaluation to 1e-12.
-- `tests/test_equity.py` (19 tests):
+- `main.py`: `--objectives`, `--equity {theil,log}`, `--beta`, `--guard` (default 0.9 with theil, 0 with log), `--equity-ref`. 3-objective runs also write `f3_theil`, `f3_log`, `Abar` and `worst20` columns (and `equity_measure`, `f3` in `pareto_front.json`), `zone_contributions.csv` (contributions of the optimised measure) and `equity_tradeoff.png`, and print the best-for-equity solution.
+- `tools/equity_experiment.py`: `ref` (builds R_ref), `run` (variants × seeds, in parallel; modifiers `_log`, `_popN`, `_betaX`, `_guardY`), `report` (the Theil tables of sections 4–5), `report-log` (section 6, with `--plot` and `--plot-compare`), and `--store-hv-ref`. The report **re-evaluates** every stored route set under the spec it is compared under. The stored 3-objective values match the re-evaluation to 1e-12.
+- `tests/test_equity.py` (27 tests):
   - equal accessibility gives f3 = 0, also through `evaluate`;
   - a hand-checked 3-zone example (f3 = 0.0814479, Ā = 9.5/3), plus a variant with a transfer;
   - unreachable pairs add 0;
@@ -74,7 +95,17 @@ Notes on the definition:
   - the weighted median;
   - the guard: the reference itself passes, the exact shortfall, the threshold, guard 0;
   - 2-objective mode unchanged;
-  - 3-D HV against a brute-force grid computation on 300 random fronts of up to 9 points, including tied coordinates.
+  - 3-D HV against a brute-force grid computation on 300 random fronts of up to 9 points, including tied coordinates;
+  - f3_log:
+    - hand-checked example, with EDE equal to the geometric mean;
+    - contributions sum to it, also with unpopulated zones;
+    - **monotonicity:** raising any populated A_z raises f3_log (200 random cases × every zone), with the contrasting case where Theil gets worse;
+    - an equal split beats an unequal one at the same mean;
+    - −∞ without NaN for a populated unreachable zone;
+    - the upper bound holds;
+    - both measures are reported in both modes;
+    - an invalid measure is rejected;
+    - a short NSGA-II run in log mode.
 - **Regression:** `--operators random --seed 1 --routes 6 --min-len 2 --max-len 8 --gens 200` on Mandl gives byte-identical `pareto_front.json` and `pareto_front.csv`, and identical `history.csv` apart from the timing column (front of 48, 10.281 @ 177, 63 @ 14.588). `tools/verify_mandl.py` still reproduces all published values (max |diff| 0.0048). f3 from the scipy and pure-Python assignments agrees to 3e-16.
 
 ## 4. Mandl results
@@ -318,7 +349,186 @@ Unlike Mandl, best f3 still falls by 20% between generations 500 and 1000, and t
 
 The guard confines the 3obj fronts to ATT ≤ 17.7. Beyond that, the 2obj fronts (grey) lose up to 44% of the mean accessibility and their f3 rises to 0.03.
 
-## 6. Conclusion
+## 6. Alternative measure: f3_log (`--equity log`)
+
+Setup: the same instances, budgets and seeds as sections 4–5, with these variants:
+
+| Variant | Measure | Guard | Population | Seeds |
+|---|---|---|---|---|
+| log, pop 100 | f3_log | off | 100 | 1–10 |
+| log, pop 200 | f3_log | off | 200 | 1–10 |
+| Theil, pop 200 | Theil | 0.9 | 200 | 1–10 |
+| log sensitivity (β × 0.5, β × 2, guard 0.9) | f3_log | off unless stated | 100 | 1–3 |
+
+- The 2obj and Theil-pop-100 runs are those of sections 4–5, re-scored. Neither depends on the measure.
+- Pop 200 uses the **same number of generations**, so it gets twice the evaluations.
+- Run times with 12 runs in parallel:
+  - Mandl: Theil 37–48 s (pop 100) and 110–148 s (pop 200); log 48–52 s and 118–161 s.
+  - Mumford0: Theil 190–272 s and 532–759 s; log 240–283 s and 526–771 s.
+- f3_log 3-D HV references: Mandl ideal (10.0058, 63, −8.72625), reference (17.3612, 246.40, −8.32467). Mumford0 ideal (13.0121, 94, −12.07440), reference (34.3313, 822.80, −11.32672). No scored point lies outside.
+
+| Route set | ATT | TRT | f3_log | EDE | EDE / upper bound | Theil | worst20 |
+|---|---|---|---|---|---|---|---|
+| Mandl R_ref | 10.281 | 177 | 8.70258 | 6018.4 | 97.7% | 0.02089 | 4568.0 |
+| Mandl, Mumford (2013) 6-route best passenger | 10.273 | 221 | 8.70310 | 6021.5 | 97.7% | 0.02142 | 4579.2 |
+| Mumford0 R_ref | 15.079 | 710 | 11.99198 | 161454.6 | 92.1% | 0.00569 | 136449.9 |
+
+### 6.1 Why f3_log behaves like an efficiency objective
+
+f3_log = ln Ā − MLD. The two terms vary very differently across the final fronts:
+
+| Fronts | Points | sd(ln Ā) | sd(MLD) | Ratio | Range ln Ā | Range MLD | ρ(ATT, MLD) |
+|---|---|---|---|---|---|---|---|
+| Mandl, log | 994 | 0.0525 | 0.0054 | 9.8 | 0.332 | 0.023 | +0.934 |
+| Mandl, Theil | 1000 | 0.0291 | 0.0043 | 6.8 | 0.107 | 0.018 | +0.359 |
+| Mumford0, log | 1000 | 0.1298 | 0.0057 | 22.6 | 0.550 | 0.031 | +0.975 |
+| Mumford0, Theil | 1000 | 0.0304 | 0.0020 | 15.3 | 0.112 | 0.010 | −0.133 |
+
+Accessibility inequality is small on these instances (coefficient of variation 0.05–0.20, section "How large are these differences?"). An aversion of 1 therefore weights inequality far less than the mean. On the log fronts, MLD also rises with ATT (ρ +0.93 and +0.98), so both terms favour the same networks. The inequality part ranks networks almost exactly like Theil (ρ(MLD, Theil) = +0.998 on the Mandl log fronts); only its weight relative to the mean is small.
+
+### 6.2 Conflict with ATT at equal route time
+
+f3_log is maximised, so a **positive** ρ(ATT, f3_log) would be a conflict.
+
+| Instance (log, pop 100) | ρ(ATT, f3_log) per seed | ρ(TRT, f3_log) | ρ(f3_log, Ā) pooled | ρ(f3_log, worst20) | ρ(f3_log, Theil) | Best-ATT network = best-f3_log network |
+|---|---|---|---|---|---|---|
+| Mandl | −0.982 to −0.994 (median −0.989) | +0.997 | +0.999 | +0.987 | −0.936 | 6 of 10 seeds |
+| Mumford0 | −0.999 to −1.000 (median −0.999) | +1.000 | +1.000 | +0.997 | −0.983 | 6 of 10 seeds |
+
+Within TRT bands (pooled points; the same Mandl bands as section 4.1, equal-count bands for Mumford0):
+
+| Mandl band | < 100 | 100–125 | 125–150 | 150–175 | 175–200 | 200–225 |
+|---|---|---|---|---|---|---|
+| pop 100: ρ(ATT, f3_log) | −0.949 | −0.904 | −0.861 | −0.407 | −0.437 | −0.639 (14 points) |
+| pop 200: ρ(ATT, f3_log) | −0.901 | −0.771 | −0.875 | −0.331 | −0.350 | −0.095 (14 points, p = 0.75) |
+
+| Mumford0 band (pop 100) | < 112 | 112–143 | 143–202 | 202–304 | 304–465 | ≥ 465 |
+|---|---|---|---|---|---|---|
+| ρ(ATT, f3_log) | −0.976 | −0.984 | −0.984 | −0.983 | −0.979 | −0.970 |
+
+(Pop 200 on Mumford0: −0.943 to −0.990.) Every band is negative, and all are significant except the 14-point top band of Mandl at pop 200. **The conflict with ATT at equal route time is gone:** lower ATT goes with higher f3_log.
+
+The points non-dominated in (ATT, f3_log) alone, ignoring TRT, confirm it:
+- Mandl: 1–4 points per seed (a single point in 6 of 10), spanning at most 0.24% of EDE.
+- Mumford0: 1–3 points (single in 6 of 10), at most 0.11%.
+- At pop 200: 1–4 points, at most 0.16%.
+
+Compare Theil, where these sets had 10–25 points spanning 19–77% of f3.
+
+### 6.3 Does the best-equity network lift the worst-served 20%?
+
+The best-f3_log network of each seed (log, pop 100) against R_ref:
+
+| Instance | ATT | TRT | EDE vs R_ref | Ā / Ā_ref | Theil / Theil(R_ref) | worst20 / worst20(R_ref) | Passes the 0.9 guard |
+|---|---|---|---|---|---|---|---|
+| Mandl | 10.245–10.338 | 175–215 | +0.07% to +0.69% | 1.002–1.009 | 1.001–1.116 | 0.982–1.018 (median 1.002) | 10 of 10 |
+| Mumford0 | 14.932–15.371 | 608–727 | −1.48% to +0.45% | 0.986–1.004 | 0.955–1.108 | 0.980–1.014 (median 1.004) | 10 of 10 |
+
+**No.**
+- The best-f3_log network is a passenger-end network with marginally higher mean accessibility.
+- Its inequality is about that of R_ref, or higher: Theil up to +12%.
+- Its worst-served 20% are within ±2% of R_ref.
+- On Mumford0 it does not even reach R_ref's EDE in 8 of 10 seeds. The log runs' best ATT (median 15.088) is slightly worse than R_ref's 15.079, and than the 2obj runs' median of 15.031.
+
+Best worst20 anywhere on the front, × R_ref, median over seeds:
+
+| Instance | 2obj | Theil, pop 100 | Theil, pop 200 | log, pop 100 | log, pop 200 |
+|---|---|---|---|---|---|
+| Mandl | 0.999 | **1.022** | 1.019 | 1.005 | 1.005 |
+| Mumford0 | 1.004 | 1.024 | **1.028** | 1.006 | 1.012 |
+
+The Theil fronts contain networks that serve the worst 20% better than any log front: Theil vs log at pop 100, p = 0.001 (Mandl) and 0.0002 (Mumford0). As section 4.2 showed, those are not the minimum-Theil networks either. Neither measure, as optimised here, makes "lift the worst-served" its target.
+
+The only log variant whose best-f3_log networks do lift worst20 is **log with the 0.9 guard** on Mumford0, where they reach 1.018, 1.027 and 1.033 × R_ref (section 6.6). The guard confines the search to the passenger end, where f3_log keeps improving. On Mandl the same variant gives 0.997–1.005.
+
+### 6.4 Standard vs proposed, and the log fronts against the Theil fronts
+
+Medians over seeds of per-seed values. HV Theil space scores only the points that pass the 0.9 guard (the Theil problem's feasible set); HV log space uses the f3_log reference above. Best EDE is relative to R_ref.
+
+**Mandl** (2-D HV reference (16.3474, 249.70)):
+
+| Variant | Front | ATT range | TRT range | Min Ā / Ā_ref | Fail 0.9 guard | Best ATT | Best TRT | Best Theil | Best EDE | Best worst20 | 2-D HV | HV Theil space | HV log space |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2obj | 70 | 10.192–14.283 | 63–214 | 0.819 | 19% | 10.281 | 63 | 0.02112 | +0.10% | 0.999 | 1057.4 | 0.3288 | 0.8018 |
+| Theil, pop 100 | 100 | 10.233–12.368 | 76–240 | 0.902 | 0% | 10.279 | 76 | 0.01523 | −0.04% | 1.022 | 992.9 | 0.4241 | 0.7530 |
+| Theil, pop 200 | 200 | 10.250–12.678 | 76–245 | 0.900 | 0% | 10.268 | 76 | 0.01507 | −0.04% | 1.019 | 1002.6 | 0.4386 | 0.7663 |
+| log, pop 100 | 100 | 10.245–15.783 | 63–224 | 0.817 | 20% | 10.289 | 63 | 0.02094 | +0.40% | 1.005 | 1054.2 | 0.3370 | 0.8058 |
+| log, pop 200 | 194 | 10.222–13.596 | 63–214 | 0.818 | 12% | 10.270 | 63 | 0.02150 | +0.47% | 1.005 | 1060.7 | 0.3367 | 0.8144 |
+
+**Mumford0** (2-D HV reference (34.3313, 822.80), 1.1 × the worst over the 2obj and log fronts, so not comparable with section 5's 2-D numbers):
+
+| Variant | Front | ATT range | TRT range | Min Ā / Ā_ref | Fail 0.9 guard | Best ATT | Best TRT | Best Theil | Best EDE | Best worst20 | 2-D HV | HV Theil space | HV log space |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2obj | 100 | 14.927–31.210 | 94–710 | 0.627 | 54% | 15.031 | 94 | 0.00564 | −0.49% | 1.004 | 13190.8 | 0.2422 | 0.6951 |
+| Theil, pop 100 | 100 | 14.800–17.740 | 242–772 | 0.900 | 0% | 14.996 | 252 | 0.00180 | −0.21% | 1.024 | 10694.0 | 0.3331 | 0.5824 |
+| Theil, pop 200 | 200 | 14.780–17.724 | 235–777 | 0.900 | 0% | 14.945 | 251 | 0.00152 | −0.19% | 1.028 | 10771.5 | 0.3604 | 0.5917 |
+| log, pop 100 | 100 | 14.932–30.546 | 94–727 | 0.627 | 56% | 15.088 | 94 | 0.00551 | −0.44% | 1.006 | 13120.9 | 0.2420 | 0.6897 |
+| log, pop 200 | 200 | 14.854–28.896 | 94–748 | 0.621 | 49% | 14.958 | 94 | 0.00531 | +0.23% | 1.012 | 13252.6 | 0.2667 | 0.7069 |
+
+Theil vs log differs at p ≤ 0.001 on every one of 2-D HV, HV Theil space, HV log space and best worst20, at both population sizes and on both instances.
+
+- **The log front is the 2obj front, slightly reshuffled.** It spans the same ATT and TRT ranges, keeps the operator end that the Theil guard removes, and has the same share of points that would fail that guard. Its inequality is the same as on the 2obj front (best Theil 0.0209 vs 0.0211; 0.0055 vs 0.0056).
+- **Standard vs proposed in f3_log terms:**
+  - Mandl log pop 100 is 0.5% above 2obj in HV log space (p = 0.007). Mumford0 log pop 100 is 0.8% **below** it (p = 0.026): adding an objective that is almost a copy of ATT spreads the search without adding information.
+  - At matched ATT, log fronts have a median EDE gain of +1.27% (Mandl) and +0.77% (Mumford0).
+  - At no worse ATT and TRT, 283 of 692 (Mandl) and 266 of 994 (Mumford0) 2obj points have a log counterpart, with median EDE gains of +0.10% and +1.30%.
+- **Against Theil:** the log fronts are better in 2-D (ATT, TRT) HV (+6% Mandl, +23% Mumford0) because they keep the operator end. The Theil fronts are far better in Theil space (0.424 vs 0.337 and 0.333 vs 0.242) and serve the worst 20% better.
+
+![Mandl: Theil and log fronts, worst-served 20% accessibility against ATT, and ATT against TRT](img/equity_log_vs_theil_mandl.png)
+
+![Mumford0: Theil and log fronts](img/equity_log_vs_theil_mumford0.png)
+
+In both figures the log fronts (orange) run along the lower edge of the ATT–TRT plane and along the 2obj trend in worst20. The Theil fronts (blue) are truncated by the guard and lie above R_ref in worst20 for part of their passenger end.
+
+![Mandl: ATT against f3_log and worst20, coloured by TRT](img/equity_log_tradeoff_mandl.png)
+
+![Mumford0: ATT against f3_log and worst20, coloured by TRT](img/equity_log_tradeoff_mumford0.png)
+
+f3_log falls almost linearly with ATT for both formulations, with the 2obj points (grey) on the same line.
+
+### 6.5 Population 200
+
+| Instance | Variant | Front pop 100 → 200 | HV own space | p | Best of own measure | Best worst20 | p (best worst20) |
+|---|---|---|---|---|---|---|---|
+| Mandl | Theil | 100 → 200 | 0.4241 → 0.4386 (+3.4%) | 0.0002 | 0.01523 → 0.01507 | 1.022 → 1.019 | 0.52 |
+| Mandl | log | 100 → 194 | 0.8058 → 0.8144 (+1.1%) | 0.003 | EDE +0.40% → +0.47% | 1.005 → 1.005 | 0.85 |
+| Mumford0 | Theil | 100 → 200 | 0.3331 → 0.3604 (+8.2%) | 0.0003 | 0.00180 → 0.00152 | 1.024 → 1.028 | 0.14 |
+| Mumford0 | log | 100 → 200 | 0.6897 → 0.7069 (+2.5%) | 0.0002 | EDE −0.44% → +0.23% | 1.006 → 1.012 | 0.064 |
+
+- Pop 200 removes the front cap: 194–200 points survive instead of 100.
+- It improves every formulation's own hypervolume, by more on Mumford0, where f3 is not converged (section 5).
+- Pop 200 also has twice the evaluations, so this is not a test at equal budget like `docs/convergence.md`.
+- None of the answers above change at pop 200: the conflict test, the worst20 test and the Theil–log ranking all hold.
+
+Best f3_log by generation, median EDE vs R_ref:
+
+| Instance | Variant | Gen 100 | Gen 200 | Gen 300 | Gen 500 | Gen 1000 |
+|---|---|---|---|---|---|---|
+| Mandl | pop 100 | −0.19% | +0.21% | +0.40% | | |
+| Mandl | pop 200 | +0.04% | +0.37% | +0.47% | | |
+| Mumford0 | pop 100 | −5.33% | −3.99% | −3.17% | −1.67% | −0.44% |
+| Mumford0 | pop 200 | −4.31% | −3.02% | −2.40% | −1.11% | +0.23% |
+
+On Mumford0 the best f3_log, which is essentially the best ATT, is still rising at generation 1000, like the best Theil.
+
+### 6.6 Sensitivity (log, seeds 1–3)
+
+| Instance | Variant | Front | Within-band ρ(ATT, f3_log) | ATT range | TRT range | Best EDE vs R_ref | Best worst20 / R_ref | Best-f3_log network: worst20 / R_ref | Matched-ATT EDE gain vs 2obj |
+|---|---|---|---|---|---|---|---|---|---|
+| Mandl | default | 98 | −0.95 to −0.69 | 10.288–14.279 | 63–224 | +0.43% | 1.018 | 0.992, 0.982, 1.018 | +1.16% |
+| Mandl | β × 0.5 | 100 | −0.95 to −0.66 | 10.213–13.710 | 63–220 | +0.29% | 1.003 | 0.994, 0.998, 1.000 | +1.09% |
+| Mandl | β × 2 | 100 | −0.97 to −0.65 | 10.243–13.596 | 63–217 | +1.14% | 1.004 | 0.995, 1.003, 0.989 | +1.09% |
+| Mandl | guard 0.9 | 100 | −0.87 to +0.05 | 10.240–12.310 | 73–202 | +0.70% | 1.026 | 0.999, 0.997, 1.005 | +0.79% |
+| Mumford0 | default | 100 | −0.99 to −0.97 | 15.059–29.215 | 94–676 | −0.07% | 1.014 | 1.014, 0.994, 1.006 | +0.19% |
+| Mumford0 | β × 0.5 | 100 | −0.99 to −0.95 | 15.105–27.844 | 94–731 | −0.21% | 1.007 | 1.003, 1.007, 1.003 | +0.05% |
+| Mumford0 | β × 2 | 100 | −0.97 to −0.86 | 15.089–27.929 | 94–723 | −0.49% | 1.009 | 0.989, 1.001, 1.003 | +3.39% |
+| Mumford0 | guard 0.9 | 100 | −0.98 to −0.84 | 14.695–17.335 | 222–739 | +1.22% | 1.033 | 1.027, 1.018, 1.033 | +0.26% |
+
+- β does not change the f3_log ranking. Spearman between f3_log at the default β and at β × 0.5 / × 2, over all 2obj and log front route sets, is +0.999 / +0.997 on Mandl and +1.000 / +1.000 on Mumford0.
+- β also does not change any conclusion. Within-band ρ stays negative throughout, apart from a single +0.05 band on Mandl with the guard.
+- **The guard is what changes the picture**, not the measure. With the 0.9 guard the log front is truncated at the operator end, like Theil. Its best networks then reach the highest worst20 values of all variants on Mumford0 (1.018–1.033), and the best ATT improves (14.695 against 15.059 without the guard). The same focusing effect was seen for Theil at guard 1.0 in sections 4.4 and 5.
+
+## 7. Conclusion
 
 **Does f3 conflict with ATT? Yes, once TRT is held fixed.**
 - On both instances, at a given operator budget, the network with lower ATT has higher f3. Within TRT bands ρ is −0.49 to −0.97 on Mandl and −0.57 to −0.92 on Mumford0, everywhere except the cheapest band.
@@ -347,7 +557,26 @@ The guard confines the 3obj fronts to ATT ≤ 17.7. Beyond that, the 2obj fronts
    If the thesis wants equity in the sense of lifting the worst-off, worst20 (or another minimum-type measure) should be reported next to f3 throughout, or replace it. The per-zone contributions c_z should be read with this in mind: a large positive c_z marks an over-served zone, and reducing it lowers f3 without helping anyone.
 2. **The guard removes the operator end of the front:** TRT below 75 on Mandl and below about 240 on Mumford0. The 3-objective formulation therefore answers a different question from the standard one: what is the fairest network for a given ATT and TRT, among networks with at least 90% of R_ref's mean accessibility.
 3. **The proxies coincide.** On these symmetric benchmark matrices population equals opportunities (p_z = O_z), so f3 measures how evenly zones reach the other zones' trip mass. With real population and land-use data the results may differ.
-4. **Population 100 is tight for three objectives.** The front fills the population by about generation 30, so the 100 points are a crowding-truncated sample of the 3-D front. This also limits the strict "no worse in ATT and TRT" comparisons.
+4. **Population 100 is tight for three objectives.** The front fills the population by about generation 30, so the 100 points are a crowding-truncated sample of the 3-D front. This also limits the strict "no worse in ATT and TRT" comparisons. Pop 200 (section 6.5) keeps 194–200 points and raises each formulation's own hypervolume by 1–8%, at twice the evaluations, without changing any conclusion.
+
+**f3_log (`--equity log`): monotone, but not an equity objective on these instances.**
+- It removes the levelling-down incentive by construction (tested: raising any A_z raises it).
+- Because accessibility inequality is small (CV 0.05–0.20), aversion ε = 1 lets the mean dominate: ln Ā varies 10–23× more than the inequality term across the fronts.
+- As a result:
+  - there is no conflict with ATT at equal route time (within-band ρ −0.41 to −0.98, all in the harmonious direction);
+  - the best-equity network is the best-ATT network in 6 of 10 seeds, and does not lift the worst-served 20% (0.98–1.02 × R_ref);
+  - the 3-objective front is the 2-objective front with an f3_log value attached. On Mumford0 at pop 100 the redundant objective even costs 0.8% hypervolume.
+- For the thesis, f3_log is useful as a **reported** summary of accessibility, or for comparison with Theil. It is not useful as a third objective that changes the search.
+
+**If the goal is to lift the worst-served**, neither measure targets it directly:
+- Theil levels down;
+- f3_log follows ATT;
+- the networks with the best worst20 (+2–3% over R_ref) appear on the Theil fronts and in the guarded log runs, but not at either measure's optimum.
+
+Options, not implemented here:
+- a stronger inequality aversion (Atkinson ε = 2, the harmonic mean, or higher);
+- a minimum-type objective such as worst20 itself;
+- f3_log with the guard, which on Mumford0 was the only variant whose best networks lifted worst20 (to 1.018–1.033).
 
 ## Reproduce
 
@@ -366,7 +595,16 @@ python tools/equity_experiment.py report results/equity/mandl --name mandl --trt
 #       --hv-ref 60,1500 --out results/convergence/mumford0
 #   python tools/convergence.py --analyze results/convergence/mumford0 --hv-ref 39.0244,781.00
 #   Single run: python main.py --network data/mandl_network.csv --demand data/mandl_demand.txt \
-#       --routes 6 --min-len 2 --max-len 8 --gens 300 --seed 1 --objectives att,trt,equity
+#       --routes 6 --min-len 2 --max-len 8 --gens 300 --seed 1 --objectives att,trt,equity [--equity log]
+
+# section 6 (f3_log and pop 200); Mumford0 as above with --bin-width 1 and default TRT bands
+python tools/equity_experiment.py run --name mandl --routes 6 --min-len 2 --max-len 8 --gens 300 \
+    --seeds 1-10 --variants 3obj_log_pop200 3obj_pop200 3obj_log --jobs 12 --out results/equity/mandl
+python tools/equity_experiment.py run --name mandl --routes 6 --min-len 2 --max-len 8 --gens 300 \
+    --seeds 1-3 --variants 3obj_log_beta0.5 3obj_log_beta2 3obj_log_guard0.9 --jobs 12 --out results/equity/mandl
+python tools/equity_experiment.py report-log results/equity/mandl --name mandl \
+    --trt-bands 100,125,150,175,200,225 --plot docs/img/equity_log_tradeoff_mandl.png \
+    --plot-compare docs/img/equity_log_vs_theil_mandl.png
 ```
 
 `ref` must be run before `run` for any variant with a guard. `report --store-hv-ref` (re)computes the covering 3-D reference from a folder and stores it. The stored points were computed from the Mandl and Mumford0 folders above and are used by default afterwards. With 12 runs in parallel on 12 cores, Mandl runs took 37–48 s for 3obj and 37–47 s for 2obj. f3 costs one n × n exp and a matrix-vector product on top of the assignment.

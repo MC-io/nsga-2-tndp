@@ -6,8 +6,9 @@ Objectives (both minimised), following Mumford (2013):
   plus a fixed penalty for every transfer.
 * f2 - operator cost: total route time (TRT), the sum of the one-way travel
   times of all routes.
-* f3 (optional, only with an :class:`~tndp.equity.EquitySpec`) - equity: Theil
-  index of the accessibility of the zones, see :mod:`tndp.equity`.
+* f3 (optional, only with an :class:`~tndp.equity.EquitySpec`) - equity of the
+  zones' accessibility: the Theil index (minimised) or f3_log, the mean log
+  accessibility (maximised; the objective is then -f3_log), see :mod:`tndp.equity`.
 
 Constraints (aggregated into a single violation value, 0 = feasible):
 
@@ -45,7 +46,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .equity import EquitySpec, accessibility, guard_shortfall, theil, worst_served
+from .equity import EquitySpec, accessibility, guard_shortfall, log_mean, theil, worst_served
 from .network import INF, TransitNetwork
 
 try:
@@ -72,17 +73,20 @@ class Evaluation:
     uncovered_nodes: int = 0
     details: dict = field(default_factory=dict)
     # --- equity objective, only set when evaluated with an EquitySpec
-    equity: float | None = None             # f3: Theil index of accessibility
+    equity: float | None = None             # f3 of the selected measure, natural sense (theil or f3_log)
+    equity_max: bool = False                # True when f3 is maximised (log measure)
+    theil: float = math.nan                 # Theil index, reported for every measure
+    f3_log: float = math.nan                # mean log accessibility, reported for every measure
     abar: float = math.nan                  # population-weighted mean accessibility
     worst20: float = math.nan               # mean accessibility of the worst-served 20% of population
     guard_shortfall: float = 0.0            # part of `violation` due to the accessibility guard
-    equity_contrib: np.ndarray | None = None    # per-zone contributions c_z, sum = f3
+    equity_contrib: np.ndarray | None = None    # per-zone contributions of the selected measure, sum = f3
 
     @property
     def objectives(self) -> tuple[float, ...]:
         if self.equity is None:
             return (self.att, self.trt)
-        return (self.att, self.trt, self.equity)
+        return (self.att, self.trt, -self.equity if self.equity_max else self.equity)
 
 
 def assign_passengers(routes: list[list[int]], net: TransitNetwork, transfer_penalty: float):
@@ -255,7 +259,10 @@ def evaluate(routes: list[list[int]], net: TransitNetwork, min_len: int, max_len
     # ---- equity (f3) and the accessibility guard
     if equity is not None:
         acc = accessibility(time, equity.opportunities, equity.beta)
-        ev.equity, ev.equity_contrib, ev.abar = theil(acc, equity.population)
+        ev.theil, theil_contrib, ev.abar = theil(acc, equity.population)
+        ev.f3_log, log_contrib = log_mean(acc, equity.population)
+        ev.equity_max = equity.maximise
+        ev.equity, ev.equity_contrib = (ev.f3_log, log_contrib) if ev.equity_max else (ev.theil, theil_contrib)
         ev.worst20 = worst_served(acc, equity.population)
         ev.guard_shortfall = guard_shortfall(ev.abar, equity)
         ev.violation += ev.guard_shortfall

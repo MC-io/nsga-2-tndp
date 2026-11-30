@@ -10,11 +10,11 @@ import unittest
 
 import numpy as np
 
-from tndp.equity import (accessibility, default_beta, make_spec, median_street_time, theil,
-                         worst_served, zone_weights)
+from tndp.equity import (accessibility, accessibility_upper_bound, default_beta, log_mean, make_spec,
+                         median_street_time, theil, worst_served, zone_weights)
 from tndp.evaluation import evaluate
 from tndp.network import TransitNetwork, grid_instance
-from tndp.nsga2 import hypervolume_2d, hypervolume_3d, normalise
+from tndp.nsga2 import NSGA2, NSGA2Config, hypervolume_2d, hypervolume_3d, normalise
 
 LN2 = math.log(2.0)
 
@@ -169,6 +169,109 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(e2.objectives, (e2.att, e2.trt))
         self.assertEqual(e3.objectives, (e2.att, e2.trt, e3.equity))
         self.assertEqual((e3.att, e3.trt, e3.d0, e3.d1), (e2.att, e2.trt, e2.d0, e2.d1))
+
+
+class LogMeasureTest(unittest.TestCase):
+    """f3_log = (1/P) sum_z p_z ln A_z, maximised (Atkinson EDE with aversion 1)."""
+
+    def test_hand_checked_example(self):
+        # Same 3-zone example as TheilTest: A = (2.5, 5, 2), p = (4, 4, 4).
+        net = path3()
+        ev = evaluate(ONE_ROUTE, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0, measure="log"))
+        expected = (math.log(2.5) + math.log(5.0) + math.log(2.0)) / 3
+        self.assertAlmostEqual(ev.f3_log, expected, places=12)
+        self.assertAlmostEqual(ev.equity, expected, places=12)
+        # EDE = population-weighted geometric mean = (2.5 * 5 * 2)^(1/3)
+        self.assertAlmostEqual(math.exp(ev.f3_log), 25.0 ** (1 / 3), places=12)
+        self.assertTrue(ev.equity_max)
+        self.assertEqual(ev.objectives, (ev.att, ev.trt, -ev.f3_log))   # minimised internally
+
+    def test_both_measures_reported(self):
+        net = path3()
+        e_t = evaluate(TWO_ROUTES, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0))
+        e_l = evaluate(TWO_ROUTES, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0, measure="log"))
+        for e in (e_t, e_l):
+            self.assertAlmostEqual(e.theil, 0.289771680021601, places=12)
+        self.assertEqual(e_t.equity, e_t.theil)
+        self.assertEqual(e_l.equity, e_l.f3_log)
+        self.assertEqual((e_t.f3_log, e_t.abar, e_t.worst20), (e_l.f3_log, e_l.abar, e_l.worst20))
+        self.assertEqual(e_t.objectives[2], e_t.theil)
+        self.assertEqual(e_l.objectives[2], -e_l.f3_log)
+
+    def test_contributions_sum_to_f3_log(self):
+        rng = np.random.default_rng(5)
+        for _ in range(20):
+            n = int(rng.integers(2, 12))
+            acc, p = rng.uniform(0.1, 50, n), rng.uniform(0, 10, n)
+            p[rng.integers(n)] = 0.0                                  # a zone without population
+            f, c = log_mean(acc, p)
+            self.assertAlmostEqual(float(c.sum()), f, places=12)
+            self.assertTrue(np.isfinite(c).all())
+        net = grid_instance(4, 4, seed=2)
+        routes = [net.shortest_path(s, t) for s, t in ((0, 15), (3, 12), (1, 13), (4, 7), (2, 14), (8, 11))]
+        ev = evaluate(routes, net, 2, 8, 5.0, make_spec(net, guard=0, measure="log"))
+        self.assertAlmostEqual(float(ev.equity_contrib.sum()), ev.f3_log, places=12)
+
+    def test_monotone_in_every_zone(self):
+        # Raising any populated zone's accessibility raises f3_log (strictly).
+        rng = np.random.default_rng(11)
+        for _ in range(200):
+            n = int(rng.integers(2, 10))
+            acc, p = rng.uniform(0.5, 100, n), rng.uniform(0.1, 10, n)
+            base = log_mean(acc, p)[0]
+            for z in range(n):
+                up = acc.copy()
+                up[z] *= 1.0 + rng.uniform(1e-3, 2.0)
+                self.assertGreater(log_mean(up, p)[0], base)
+
+    def test_theil_is_not_monotone(self):
+        # Contrast: raising the best-served zone raises Theil (worse), but raises f3_log (better).
+        acc, p = np.array([2.0, 3.0, 5.0]), np.ones(3)
+        up = acc.copy()
+        up[2] += 1.0
+        self.assertGreater(theil(up, p)[0], theil(acc, p)[0])
+        self.assertGreater(log_mean(up, p)[0], log_mean(acc, p)[0])
+
+    def test_equal_split_beats_unequal_at_same_mean(self):
+        p = np.ones(4)
+        self.assertGreater(log_mean(np.full(4, 3.0), p)[0], log_mean(np.array([1.0, 2.0, 4.0, 5.0]), p)[0])
+
+    def test_unpopulated_and_unreachable_zones(self):
+        p = np.array([1.0, 0.0, 2.0])
+        f, c = log_mean(np.array([2.0, 0.0, 4.0]), p)       # zone 1 has A = 0 but no population
+        self.assertEqual(c[1], 0.0)
+        self.assertAlmostEqual(f, (math.log(2.0) + 2 * math.log(4.0)) / 3)
+        f, c = log_mean(np.array([0.0, 1.0, 4.0]), p)       # populated zone without access
+        self.assertEqual(f, -math.inf)
+        # Through evaluate: route 0-1 only leaves zone 2 unreachable (an infeasible set).
+        net = path3()
+        ev = evaluate([[0, 1]], net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0, measure="log"))
+        self.assertGreater(ev.violation, 0.0)
+        self.assertEqual(ev.f3_log, -math.inf)
+        self.assertEqual(ev.objectives[2], math.inf)
+        self.assertFalse(math.isnan(ev.objectives[2]))
+
+    def test_upper_bound(self):
+        net = grid_instance(4, 4, seed=2)
+        spec = make_spec(net, guard=0, measure="log")
+        bound = log_mean(accessibility_upper_bound(net, spec.opportunities, spec.beta), spec.population)[0]
+        routes = [net.shortest_path(s, t) for s, t in ((0, 15), (3, 12), (1, 13), (4, 7), (2, 14), (8, 11))]
+        self.assertLess(evaluate(routes, net, 2, 8, 5.0, spec).f3_log, bound)
+
+    def test_invalid_measure(self):
+        with self.assertRaises(ValueError):
+            make_spec(path3(), guard=0, measure="atkinson")
+
+    def test_nsga2_log_mode(self):
+        net = grid_instance(4, 4, seed=3)
+        cfg = NSGA2Config(pop_size=20, generations=4, seed=1, n_routes=5, min_route_len=2, max_route_len=6,
+                          equity=make_spec(net, guard=0, measure="log"), verbose=False)
+        algo = NSGA2(net, cfg)
+        _, front = algo.run()
+        self.assertTrue(front)
+        self.assertAlmostEqual(algo.history[-1]["best_equity"], max(i.ev.f3_log for i in front), places=12)
+        self.assertTrue(all(math.isfinite(h["hypervolume"]) and h["hypervolume"] > 0
+                            for h in algo.history if h["front_size"]))
 
 
 def brute_force_hv(points, ref):

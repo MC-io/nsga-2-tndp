@@ -31,7 +31,7 @@ Benchmark instances (Mandl, Mumford0-3) are ready to use in `data/`; see
 | NSGA-II | `--pop`, `--gens`, `--pc`, `--pm`, `--seed` |
 | Speed | `--workers N` evaluates offspring in N processes (`0` = all cores); same results as `1`. Worth it from ~100 nodes up. |
 | TNDP | `--routes` (number of routes), `--min-len`/`--max-len` (stops per route), `--transfer-penalty` (minutes) |
-| Equity objective | `--objectives att,trt,equity` adds f3, the Theil index of zone accessibility (default `att,trt`, unchanged); `--beta` (default ln 2 / demand-weighted median street time), `--guard` (default 0.9; mean accessibility must stay ≥ guard × that of the reference route set in `data/<name>_equity_ref.json`, 0 = off), `--equity-ref`. Extra outputs: f3/Abar/worst20 columns, per-zone f3 contributions (`zone_contributions.csv`, `pareto_front.json`) and `equity_tradeoff.png`. See `docs/equity_objective.md`. |
+| Equity objective | `--objectives att,trt,equity` adds f3, an equity measure of zone accessibility (default `att,trt`, unchanged); `--equity theil` (default: Theil index, minimised) or `--equity log` (f3_log = mean log accessibility, maximised); `--beta` (default ln 2 / demand-weighted median street time), `--guard` (mean accessibility must stay ≥ guard × that of the reference route set in `data/<name>_equity_ref.json`; default 0.9 with theil, off with log; 0 = off), `--equity-ref`. Extra outputs: f3_theil/f3_log/Abar/worst20 columns for every solution, per-zone f3 contributions (`zone_contributions.csv`, `pareto_front.json`) and `equity_tradeoff.png`. See `docs/equity_objective.md`. |
 | Operators | `--operators random` (default) adds stops to routes uniformly at random (the original operators); `--operators demand` by demand gain (an option; no measurable gain on Mandl or Mumford3, see `docs/demand_guided_operators.md`); `--p-random` (default 0.2) = share of uniform picks in demand mode; `--restrict-init` = demand-mode initialisation only from OD pairs whose shortest path already has a valid number of stops (off by default) |
 
 ## Model
@@ -44,9 +44,10 @@ street graph (list of node ids), operated in both directions.
    `transfer_penalty` per transfer. Passengers take their fastest itinerary,
    computed with Dijkstra on a route-expanded graph (`tndp/evaluation.py`).
 2. *TRT* (operator cost): sum of the one-way travel times of all routes.
-3. *f3* (equity, optional): population-weighted Theil index of each zone's
-   accessibility A_z = Σ_k O_k exp(-β τ_zk), with τ the passenger travel times
-   (`tndp/equity.py`, `docs/equity_objective.md`).
+3. *f3* (equity, optional): inequality of each zone's accessibility
+   A_z = Σ_k O_k exp(-β τ_zk), with τ the passenger travel times: the
+   population-weighted Theil index (minimised) or the mean log accessibility
+   f3_log = (1/P) Σ p_z ln A_z (maximised) (`tndp/equity.py`, `docs/equity_objective.md`).
 
 **Constraints**: route length within bounds, every node covered, all demand
 reachable (route set connected), no duplicate routes. Aggregated into one

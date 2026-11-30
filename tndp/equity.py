@@ -1,4 +1,18 @@
-"""Equity objective f3: Theil index of accessibility to opportunities across zones.
+"""Equity objective f3: inequality of accessibility to opportunities across zones.
+
+Two measures (``EquitySpec.measure``):
+
+* ``theil`` (minimised): the population-weighted Theil T index of A_z, below;
+* ``log`` (maximised): f3_log = (1/P) sum_z p_z ln(A_z), the log of Atkinson's
+  equally-distributed-equivalent accessibility with inequality aversion 1
+  (EDE = exp(f3_log), the population-weighted geometric mean of A_z).  It equals
+  ln(Abar) - MLD (mean log deviation, Theil L), so it rewards a higher mean and
+  a more equal spread, and raising any populated zone's A_z raises it.  Per-zone
+  contributions (p_z/P) ln(A_z) sum to f3_log.  A populated zone with A_z = 0
+  (only possible in an infeasible route set) gives -inf.
+
+Both measures, Abar and worst20 are computed for every solution; the measure only
+decides which one is the third objective.
 
 For a route set R, with tau_zk the passenger trip time from z to k (in-vehicle
 time plus the transfer penalty per transfer, from the passenger assignment):
@@ -44,6 +58,11 @@ class EquitySpec:
     opportunities: np.ndarray       # O_k
     abar_ref: float | None = None   # Abar of R_ref with this beta; None disables the guard
     guard: float = 0.9
+    measure: str = "theil"          # "theil" (minimised) or "log" (f3_log, maximised)
+
+    @property
+    def maximise(self) -> bool:
+        return self.measure == "log"
 
 
 def median_street_time(net) -> float:
@@ -80,6 +99,22 @@ def theil(acc: np.ndarray, population: np.ndarray) -> tuple[float, np.ndarray, f
     return float(contrib.sum()), contrib, abar
 
 
+def log_mean(acc: np.ndarray, population: np.ndarray) -> tuple[float, np.ndarray]:
+    """f3_log = (1/P) sum_z p_z ln(A_z) and its per-zone contributions (p_z/P) ln(A_z).
+    Zones with p_z = 0 contribute 0; a populated zone with A_z = 0 contributes -inf."""
+    w = population / population.sum()
+    contrib = np.zeros(len(acc), dtype=float)
+    pos = w > 0
+    with np.errstate(divide="ignore"):
+        contrib[pos] = w[pos] * np.log(acc[pos])
+    return float(contrib.sum()), contrib
+
+
+def accessibility_upper_bound(net, opportunities: np.ndarray, beta: float) -> np.ndarray:
+    """A_z with street shortest-path times and no transfers: no route set can beat it."""
+    return accessibility(net.dist, opportunities, beta)
+
+
 def worst_served(acc: np.ndarray, population: np.ndarray, share: float = WORST_SHARE) -> float:
     """Mean accessibility of the worst-served ``share`` of the population: zones sorted
     by A_z, population taken from the bottom up to share * P, the boundary zone partly."""
@@ -113,20 +148,23 @@ def mean_accessibility(routes, net, beta: float, transfer_penalty: float) -> flo
 
 
 def make_spec(net, beta: float | None = None, guard: float = 0.9, ref_routes=None,
-              transfer_penalty: float = 5.0) -> EquitySpec:
+              transfer_penalty: float = 5.0, measure: str = "theil") -> EquitySpec:
     """Equity data for ``net``.  Abar_ref is recomputed from ``ref_routes`` with the
     given beta, so the guard stays consistent when beta is overridden."""
     if beta is None:
         beta = default_beta(net)
     if beta <= 0 or not math.isfinite(beta):
         raise ValueError(f"beta must be positive, not {beta}")
+    if measure not in ("theil", "log"):
+        raise ValueError(f"equity measure must be 'theil' or 'log', not {measure!r}")
     if guard < 0:
         raise ValueError("guard must be >= 0 (0 disables it)")
     if guard > 0 and ref_routes is None:
         raise ValueError("the accessibility guard needs a reference route set (or guard 0)")
     p, opp = zone_weights(net)
     abar_ref = mean_accessibility(ref_routes, net, beta, transfer_penalty) if guard > 0 else None
-    return EquitySpec(beta=beta, population=p, opportunities=opp, abar_ref=abar_ref, guard=guard)
+    return EquitySpec(beta=beta, population=p, opportunities=opp, abar_ref=abar_ref, guard=guard,
+                      measure=measure)
 
 
 def load_reference(path) -> dict:

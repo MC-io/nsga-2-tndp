@@ -91,5 +91,18 @@
    0.03768821771434242
   ],
   "rule": "ideal = (LB_ATT, MST weight, 0); ref = 1.1 x worst ATT, TRT, f3 over the 3obj fronts and guard-feasible 2obj fronts of results/equity/mandl (seeds 1-10, default beta, guard 0.9)"
+ },
+ "hv3_log": {
+  "ideal": [
+   10.00578034682081,
+   63.0,
+   -8.726248938733303
+  ],
+  "ref": [
+   17.361207450224793,
+   246.40000000000003,
+   -8.324667700098763
+  ],
+  "rule": "objectives (ATT, TRT, -f3_log); ideal = (LB_ATT, MST weight, -f3_log upper bound with street times); ref = 1.1 x worst ATT and TRT, worst -f3_log + 0.1 x (worst - ideal), over the 2obj and log fronts of results/equity/mandl"
  }
 }

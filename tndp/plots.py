@@ -206,8 +206,12 @@ def plot_route_maps(net: TransitNetwork, front, path: Path) -> None:
 
 
 # ------------------------------------------------------------ equity trade-off
+LOG_LABEL = "Equity f3_log: mean log accessibility (higher is better)"
+
+
 def plot_equity_tradeoff(points, path: Path, comparison=None, title: str | None = None,
-                         labels=("ATT, TRT, f3", "ATT, TRT (f3 evaluated afterwards)")) -> None:
+                         labels=("ATT, TRT, f3", "ATT, TRT (f3 evaluated afterwards)"),
+                         f3_label: str = "Equity f3: Theil index of accessibility (lower is fairer)") -> None:
     """ATT against f3 (left) and against the worst-served 20% accessibility (right),
     coloured by TRT.  ``points`` and ``comparison`` are (att, trt, f3, worst20) tuples;
     the comparison set is drawn as muted hollow markers behind."""
@@ -219,7 +223,7 @@ def plot_equity_tradeoff(points, path: Path, comparison=None, title: str | None 
     trts = pts[:, 1] if cmp_ is None else np.concatenate([pts[:, 1], cmp_[:, 1]])
     norm = plt.Normalize(trts.min(), trts.max())
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.6))
-    panels = [(2, "Equity f3: Theil index of accessibility (lower is fairer)"),
+    panels = [(2, f3_label),
               (3, "Mean accessibility of the worst-served 20% (higher is better)")]
     for ax, (col, ylabel) in zip(axes, panels):
         if cmp_ is not None:
@@ -241,6 +245,30 @@ def plot_equity_tradeoff(points, path: Path, comparison=None, title: str | None 
     plt.close(fig)
 
 
+def plot_front_comparison(series: dict, path: Path, worst20_ref: float, title: str) -> None:
+    """Two formulations' fronts side by side: ATT against the worst-served 20% accessibility
+    (left, with the reference network's value as a line) and TRT against ATT (right).
+    ``series`` maps a label to (att, trt, worst20) tuples; colours follow the fixed order."""
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.6))
+    for k, (lab, pts) in enumerate(series.items()):
+        a = np.asarray(pts, dtype=float)
+        for ax, (x, y) in zip(axes, ((0, 2), (1, 0))):
+            ax.scatter(a[:, x], a[:, y], s=24, color=SERIES[k], edgecolors=SURFACE, linewidths=0.8,
+                       alpha=0.85, zorder=3 + k, label=lab)
+    axes[0].axhline(worst20_ref, color=INK_2, lw=1, ls="--", zorder=2)
+    axes[0].annotate("R_ref", (axes[0].get_xlim()[1], worst20_ref), xytext=(-4, 4), textcoords="offset points",
+                     ha="right", va="bottom", fontsize=8, color=INK_2)
+    axes[0].set_xlabel("Passenger cost: average travel time (ATT)")
+    axes[0].set_ylabel("Mean accessibility of the worst-served 20% (higher is better)")
+    axes[1].set_xlabel("Operator cost: total route time (TRT)")
+    axes[1].set_ylabel("Passenger cost: average travel time (ATT)")
+    axes[0].legend(loc="lower left", handletextpad=0.3)
+    axes[0].set_title(title, pad=10)
+    fig.tight_layout()
+    fig.savefig(path, dpi=160, bbox_inches="tight")
+    plt.close(fig)
+
+
 def save_all_plots(out: Path, net: TransitNetwork, front, history) -> list[Path]:
     paths = [out / "pareto_front.png", out / "convergence.png", out / "route_maps.png"]
     plot_pareto_front(front, paths[0])
@@ -248,5 +276,7 @@ def save_all_plots(out: Path, net: TransitNetwork, front, history) -> list[Path]
     plot_route_maps(net, front, paths[2])
     if front[0].ev.equity is not None:
         paths.append(out / "equity_tradeoff.png")
-        plot_equity_tradeoff([(i.ev.att, i.ev.trt, i.ev.equity, i.ev.worst20) for i in front], paths[-1])
+        plot_equity_tradeoff([(i.ev.att, i.ev.trt, i.ev.equity, i.ev.worst20) for i in front], paths[-1],
+                             f3_label=LOG_LABEL if front[0].ev.equity_max else
+                             "Equity f3: Theil index of accessibility (lower is fairer)")
     return paths

@@ -297,7 +297,9 @@ class NSGA2:
         front = [i for i in pop if i.rank == 0 and i.feasible]
         feas = [i for i in pop if i.feasible]
         if self.hv_ref is None and feas:
-            self.hv_ref = tuple(1.1 * max(i.objectives[m] for i in feas) for m in range(self.n_obj))
+            worst = [max(i.objectives[m] for i in feas) for m in range(self.n_obj)]
+            # -f3_log is negative: 1.1 x worst would lie inside the front
+            self.hv_ref = tuple(1.1 * w if w >= 0 else 0.9 * w for w in worst)
         rec = {
             "generation": gen,
             "feasible": len(feas),
@@ -306,7 +308,8 @@ class NSGA2:
             "best_trt": min((i.objectives[1] for i in front), default=math.nan),
         }
         if self.n_obj == 3:
-            rec["best_equity"] = min((i.objectives[2] for i in front), default=math.nan)
+            best = min((i.objectives[2] for i in front), default=math.nan)
+            rec["best_equity"] = -best if self.cfg.equity.maximise else best      # natural sense
         rec.update({
             "hypervolume": hypervolume([i.objectives for i in front], self.hv_ref) if self.hv_ref else math.nan,
             "evaluations": len(self._cache),
