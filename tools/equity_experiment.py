@@ -18,6 +18,10 @@ Three steps, run from the repo root::
     python tools/equity_experiment.py report results/equity/mandl --name mandl \
         --plot docs/img/equity_tradeoff_mandl.png
 
+    # four measures side by side (theil+guard, log, atk2, worst20) against a 2obj baseline
+    python tools/equity_experiment.py compare results/equity/mandl --name mandl --baseline 2obj_pop200 \
+        --variants 3obj_pop200 3obj_log_pop200 3obj_atk2_pop200 3obj_worst20_pop200
+
     # f3_log experiment (variants 3obj_log, 3obj_log_pop200, 3obj_pop200, 3obj_log_beta0.5, ...)
     python tools/equity_experiment.py report-log results/equity/mandl --name mandl \
         --plot docs/img/equity_log_tradeoff_mandl.png --plot-compare docs/img/equity_log_vs_theil_mandl.png
@@ -78,12 +82,12 @@ def variant_info(name: str) -> dict:
     base, *mods = name.split("_")
     if base not in ("2obj", "3obj"):
         raise ValueError(f"unknown variant {name!r}")
-    if base == "2obj" and mods:
-        raise ValueError("2obj takes no modifiers")
+    if base == "2obj" and any(not m.startswith("pop") for m in mods):
+        raise ValueError("2obj takes only a _popN modifier")
     info = {"n_obj": int(base[0]), "measure": "theil", "scale": 1.0, "guard": None, "pop": None}
     for m in mods:
-        if m == "log":
-            info["measure"] = "log"
+        if m in ("log", "atk2", "worst20"):
+            info["measure"] = m
         elif m.startswith("beta"):
             info["scale"] = float(m[4:])
         elif m.startswith("guard"):
@@ -93,7 +97,7 @@ def variant_info(name: str) -> dict:
         else:
             raise ValueError(f"unknown modifier {m!r} in {name!r}")
     if info["guard"] is None:
-        info["guard"] = 0.0 if info["measure"] == "log" else 0.9
+        info["guard"] = 0.9 if info["measure"] == "theil" else 0.0
     return info
 
 
@@ -147,8 +151,8 @@ def lower_bounds(net) -> tuple[float, float]:
 def ev_record(ev, routes) -> dict:
     rec = {"att": ev.att, "trt": ev.trt, "d0": ev.d0, "d1": ev.d1, "d2": ev.d2, "d_un": ev.d_un}
     if ev.equity is not None:
-        rec |= {"f3": ev.equity, "measure": "log" if ev.equity_max else "theil", "theil": ev.theil,
-                "f3_log": ev.f3_log, "abar": ev.abar, "worst20": ev.worst20,
+        rec |= {"f3": ev.equity, "measure": ev.equity_measure, "theil": ev.theil,
+                "f3_log": ev.f3_log, "atk2": ev.atk2, "abar": ev.abar, "worst20": ev.worst20,
                 "f3_zone_contributions": ev.equity_contrib.tolist()}
     return rec | {"routes": routes}
 
@@ -258,7 +262,7 @@ class Scorer:
         if key not in self.memo:
             ev = evaluate(routes, self.net, self.min_len, self.max_len, PENALTY, self.spec(scale, guard))
             self.memo[key] = {"att": ev.att, "trt": ev.trt, "f3": ev.equity, "abar": ev.abar,
-                              "theil": ev.theil, "f3log": ev.f3_log,
+                              "theil": ev.theil, "f3log": ev.f3_log, "atk2": ev.atk2,
                               "worst20": ev.worst20, "shortfall": ev.guard_shortfall,
                               "feasible": ev.violation <= 1e-9}
         return self.memo[key]
@@ -955,6 +959,78 @@ def cmd_report_log(a) -> None:
             print(f"- beta x {sc:g}: rho {rho(base, [score(r, sc, 0.9)['f3log'] for r in pool])[0]:+.3f}")
 
 
+# scored-point key and sign of each measure's minimised form g (g = sign * value)
+MEASURE_KEY = {"theil": ("theil", 1.0), "log": ("f3log", -1.0), "atk2": ("atk2", 1.0), "worst20": ("worst20", -1.0)}
+
+
+def cmd_compare(a) -> None:
+    """The four comparison metrics for several 3obj variants against a 2obj baseline:
+    best-equity network vs R_ref on worst20, conflict with ATT within TRT bands,
+    (ATT, f3) trade-off networks per seed, and the ATT-TRT hypervolume cost."""
+    if spearmanr is None:
+        raise SystemExit("the report needs scipy (spearmanr, mannwhitneyu)")
+    net, ref, _ = load_instance(a.name)
+    runs = load_runs(a.folder)
+    for v in [a.baseline] + a.variants:
+        if v not in runs:
+            raise SystemExit(f"{a.folder}: no {v} runs")
+    cfg = runs[a.variants[0]][min(runs[a.variants[0]])]["config"]
+    score = Scorer(net, ref, cfg["min_len"], cfg["max_len"])
+    seeds = sorted(set.intersection(*(set(runs[v]) for v in [a.baseline] + a.variants)))
+    V = {v: scored_fronts(runs, v, seeds, score, 1.0, 0.9) for v in [a.baseline] + a.variants}
+    rr = score(ref["ref_solution"]["routes"])
+    w_ref = rr["worst20"]
+    pts_all = [q for v in V for sd in seeds for q in V[v][sd]]
+    ref2, src2 = HV2_REF.get(a.name), "docs/convergence.md"
+    if ref2 is None:
+        ref2 = (round(1.1 * max(q["att"] for q in pts_all), 4), round(1.1 * max(q["trt"] for q in pts_all), 2))
+        src2 = "1.1 x worst over all compared fronts"
+    hv2 = {v: [hypervolume_2d([(q["att"], q["trt"]) for q in V[v][sd]], ref2) for sd in seeds] for v in V}
+    base_hv = med(hv2[a.baseline])
+
+    print(f"## {a.name}: {cfg['routes']} routes, {cfg['min_len']}–{cfg['max_len']} stops, pop {cfg['pop']}, "
+          f"{cfg['gens']} generations, seeds {seeds[0]}–{seeds[-1]}\n")
+    print(f"R_ref: ATT {rr['att']:.3f}, TRT {rr['trt']:.0f}, worst20 {w_ref:.1f}, Abar {rr['abar']:.1f}. "
+          f"2-D HV reference {ref2} ({src2}); baseline {a.baseline} median 2-D HV {base_hv:.1f}.\n")
+    print("| Variant | Guard | Front | Best-equity network: worst20 / R_ref, median (range) | > R_ref | its ATT | "
+          "its TRT | its Abar / R_ref | Best worst20 on front / R_ref | Within-band rho(ATT, g) | Bands in conflict "
+          "| Trade-off networks per seed | Best ATT | Best TRT | 2-D HV vs baseline | p | Fail 0.9 guard |")
+    print("|---" * 17 + "|")
+    for v in a.variants:
+        info = variant_info(v)
+        key, sign = MEASURE_KEY[info["measure"]]
+        F = V[v]
+        bests = [min(F[sd], key=lambda q: sign * q[key]) for sd in seeds]
+        lift = [b["worst20"] / w_ref for b in bests]
+        pooled = [dict(q, g=sign * q[key]) for sd in seeds for q in F[sd]]
+        bands = within_band_rho(pooled, trt_edges(pooled, None), "g")
+        conflict = sum(r < 0 and pv < 0.05 for _, _, r, pv in bands)
+        nd = [len(nondominated_2d([dict(q, g=sign * q[key]) for q in F[sd]], "att", "g")) for sd in seeds]
+        print(f"| {v} | {info['guard']:g} | {med(len(F[sd]) for sd in seeds):.0f} | {med(lift):.3f} "
+              f"({min(lift):.3f}–{max(lift):.3f}) | {sum(x > 1.0 for x in lift)} of {len(lift)} | "
+              f"{med(b['att'] for b in bests):.3f} | {med(b['trt'] for b in bests):.0f} | "
+              f"{med(b['abar'] / rr['abar'] for b in bests):.3f} | "
+              f"{med(max(q['worst20'] for q in F[sd]) / w_ref for sd in seeds):.3f} | "
+              f"{min(r for _, _, r, _ in bands):+.2f} to {max(r for _, _, r, _ in bands):+.2f} | "
+              f"{conflict} of {len(bands)} | {med(nd):.0f} ({min(nd)}–{max(nd)}) | "
+              f"{med(min(q['att'] for q in F[sd]) for sd in seeds):.3f} | "
+              f"{med(min(q['trt'] for q in F[sd]) for sd in seeds):.0f} | "
+              f"{100 * (med(hv2[v]) / base_hv - 1):+.1f}% | {fmt_p(mwu(hv2[a.baseline], hv2[v]))} | "
+              f"{100 * med(sum(not q['feasible'] for q in F[sd]) / len(F[sd]) for sd in seeds):.0f}% |")
+    B = V[a.baseline]
+    print(f"| {a.baseline} (baseline) | – | {med(len(B[sd]) for sd in seeds):.0f} | – | – | – | – | – | "
+          f"{med(max(q['worst20'] for q in B[sd]) / w_ref for sd in seeds):.3f} | – | – | – | "
+          f"{med(min(q['att'] for q in B[sd]) for sd in seeds):.3f} | {med(min(q['trt'] for q in B[sd]) for sd in seeds):.0f} "
+          f"| 0 | – | {100 * med(sum(not q['feasible'] for q in B[sd]) / len(B[sd]) for sd in seeds):.0f}% |")
+    print("\ng is each variant's equity objective in minimised form (Theil, -f3_log, f3_atk2, -worst20), so a "
+          "NEGATIVE within-band rho(ATT, g) is a conflict (lower ATT goes with worse equity); 'bands in conflict' "
+          "counts bands with rho < 0 at p < 0.05 (six equal-count TRT bands of the pooled points). Trade-off networks: "
+          "front points non-dominated in (ATT, g) alone.")
+    for v in [a.baseline] + a.variants:
+        secs = [runs[v][sd]["seconds"] for sd in seeds]
+        print(f"- {v}: run time {min(secs):.0f}–{max(secs):.0f} s")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -982,6 +1058,11 @@ def main():
     q.add_argument("--plot", help="write the ATT-f3 trade-off plot here")
     q.add_argument("--store-hv-ref", action="store_true",
                    help="store the covering 3-D HV reference of this folder in data/<name>_equity_ref.json")
+    q = sub.add_parser("compare")
+    q.add_argument("folder")
+    q.add_argument("--name", required=True)
+    q.add_argument("--baseline", default="2obj_pop200", help="2obj variant for the ATT-TRT HV cost")
+    q.add_argument("--variants", nargs="+", required=True, help="3obj variants to compare")
     q = sub.add_parser("report-log")
     q.add_argument("folder")
     q.add_argument("--name", required=True)
@@ -993,7 +1074,8 @@ def main():
                    help="store the covering f3_log HV reference (hv3_log) in data/<name>_equity_ref.json")
     a = p.parse_args()
     sys.stdout.reconfigure(line_buffering=True)
-    {"ref": cmd_ref, "run": cmd_run, "report": cmd_report, "report-log": cmd_report_log}[a.cmd](a)
+    {"ref": cmd_ref, "run": cmd_run, "report": cmd_report, "report-log": cmd_report_log,
+     "compare": cmd_compare}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -207,6 +207,10 @@ def plot_route_maps(net: TransitNetwork, front, path: Path) -> None:
 
 # ------------------------------------------------------------ equity trade-off
 LOG_LABEL = "Equity f3_log: mean log accessibility (higher is better)"
+F3_LABELS = {"theil": "Equity f3: Theil index of accessibility (lower is fairer)",
+             "log": LOG_LABEL,
+             "atk2": "Equity f3_atk2: sum p_z / A_z (lower is better)",
+             "worst20": "Equity: mean accessibility of the worst-served 20% (higher is better)"}
 
 
 def plot_equity_tradeoff(points, path: Path, comparison=None, title: str | None = None,
@@ -277,6 +281,5 @@ def save_all_plots(out: Path, net: TransitNetwork, front, history) -> list[Path]
     if front[0].ev.equity is not None:
         paths.append(out / "equity_tradeoff.png")
         plot_equity_tradeoff([(i.ev.att, i.ev.trt, i.ev.equity, i.ev.worst20) for i in front], paths[-1],
-                             f3_label=LOG_LABEL if front[0].ev.equity_max else
-                             "Equity f3: Theil index of accessibility (lower is fairer)")
+                             f3_label=F3_LABELS[front[0].ev.equity_measure])
     return paths

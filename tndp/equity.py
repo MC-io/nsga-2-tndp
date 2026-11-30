@@ -1,6 +1,6 @@
 """Equity objective f3: inequality of accessibility to opportunities across zones.
 
-Two measures (``EquitySpec.measure``):
+Four measures (``EquitySpec.measure``; ``MEASURES`` says which are maximised):
 
 * ``theil`` (minimised): the population-weighted Theil T index of A_z, below;
 * ``log`` (maximised): f3_log = (1/P) sum_z p_z ln(A_z), the log of Atkinson's
@@ -10,8 +10,16 @@ Two measures (``EquitySpec.measure``):
   a more equal spread, and raising any populated zone's A_z raises it.  Per-zone
   contributions (p_z/P) ln(A_z) sum to f3_log.  A populated zone with A_z = 0
   (only possible in an infeasible route set) gives -inf.
+* ``atk2`` (minimised): f3_atk2 = sum_z p_z / A_z, Atkinson with inequality
+  aversion 2 (EDE_2 = P / f3_atk2, the population-weighted harmonic mean of A_z).
+  Per-zone contributions p_z / A_z sum to it; raising any populated zone's A_z
+  lowers it, and low-access zones weigh most.  A populated zone with A_z = 0 gives +inf.
+* ``worst20`` (maximised): mean accessibility of the worst-served 20% of the
+  population (see :func:`worst_served`); contributions taken_z * A_z / (0.2 P),
+  taken_z the population of z inside the group, sum to it.  Raising any A_z never
+  lowers it; only the zones in (or entering) the worst group move it.
 
-Both measures, Abar and worst20 are computed for every solution; the measure only
+All four measures, Abar and worst20 are computed for every solution; the measure only
 decides which one is the third objective.
 
 For a route set R, with tau_zk the passenger trip time from z to k (in-vehicle
@@ -48,6 +56,7 @@ from pathlib import Path
 import numpy as np
 
 WORST_SHARE = 0.2       # population share of the reported worst-served group
+MEASURES = {"theil": False, "log": True, "atk2": False, "worst20": True}    # measure -> maximised?
 
 
 @dataclass
@@ -58,11 +67,11 @@ class EquitySpec:
     opportunities: np.ndarray       # O_k
     abar_ref: float | None = None   # Abar of R_ref with this beta; None disables the guard
     guard: float = 0.9
-    measure: str = "theil"          # "theil" (minimised) or "log" (f3_log, maximised)
+    measure: str = "theil"          # a key of MEASURES
 
     @property
     def maximise(self) -> bool:
-        return self.measure == "log"
+        return MEASURES[self.measure]
 
 
 def median_street_time(net) -> float:
@@ -115,15 +124,34 @@ def accessibility_upper_bound(net, opportunities: np.ndarray, beta: float) -> np
     return accessibility(net.dist, opportunities, beta)
 
 
-def worst_served(acc: np.ndarray, population: np.ndarray, share: float = WORST_SHARE) -> float:
-    """Mean accessibility of the worst-served ``share`` of the population: zones sorted
-    by A_z, population taken from the bottom up to share * P, the boundary zone partly."""
+def atkinson2(acc: np.ndarray, population: np.ndarray) -> tuple[float, np.ndarray]:
+    """f3_atk2 = sum_z p_z / A_z and its per-zone contributions p_z / A_z.  Zones with
+    p_z = 0 contribute 0; a populated zone with A_z = 0 contributes +inf."""
+    contrib = np.zeros(len(acc), dtype=float)
+    pos = population > 0
+    with np.errstate(divide="ignore"):
+        contrib[pos] = population[pos] / acc[pos]
+    return float(contrib.sum()), contrib
+
+
+def worst_served_contrib(acc: np.ndarray, population: np.ndarray,
+                         share: float = WORST_SHARE) -> tuple[float, np.ndarray]:
+    """Mean accessibility of the worst-served ``share`` of the population, and per-zone
+    contributions taken_z * A_z / (share * P) that sum to it."""
     order = np.argsort(acc, kind="stable")
     a, p = acc[order], population[order]
     target = share * population.sum()
     before = np.cumsum(p) - p
     taken = np.clip(target - before, 0.0, p)
-    return float(taken @ a / target)
+    contrib = np.zeros(len(acc), dtype=float)
+    contrib[order] = taken * a / target
+    return float(taken @ a / target), contrib
+
+
+def worst_served(acc: np.ndarray, population: np.ndarray, share: float = WORST_SHARE) -> float:
+    """Mean accessibility of the worst-served ``share`` of the population: zones sorted
+    by A_z, population taken from the bottom up to share * P, the boundary zone partly."""
+    return worst_served_contrib(acc, population, share)[0]
 
 
 def guard_shortfall(abar: float, spec: EquitySpec) -> float:
@@ -155,8 +183,8 @@ def make_spec(net, beta: float | None = None, guard: float = 0.9, ref_routes=Non
         beta = default_beta(net)
     if beta <= 0 or not math.isfinite(beta):
         raise ValueError(f"beta must be positive, not {beta}")
-    if measure not in ("theil", "log"):
-        raise ValueError(f"equity measure must be 'theil' or 'log', not {measure!r}")
+    if measure not in MEASURES:
+        raise ValueError(f"equity measure must be one of {', '.join(MEASURES)}, not {measure!r}")
     if guard < 0:
         raise ValueError("guard must be >= 0 (0 disables it)")
     if guard > 0 and ref_routes is None:

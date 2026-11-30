@@ -10,8 +10,9 @@ import unittest
 
 import numpy as np
 
-from tndp.equity import (accessibility, accessibility_upper_bound, default_beta, log_mean, make_spec,
-                         median_street_time, theil, worst_served, zone_weights)
+from tndp.equity import (accessibility, accessibility_upper_bound, atkinson2, default_beta, log_mean,
+                         make_spec, median_street_time, theil, worst_served, worst_served_contrib,
+                         zone_weights)
 from tndp.evaluation import evaluate
 from tndp.network import TransitNetwork, grid_instance
 from tndp.nsga2 import NSGA2, NSGA2Config, hypervolume_2d, hypervolume_3d, normalise
@@ -272,6 +273,131 @@ class LogMeasureTest(unittest.TestCase):
         self.assertAlmostEqual(algo.history[-1]["best_equity"], max(i.ev.f3_log for i in front), places=12)
         self.assertTrue(all(math.isfinite(h["hypervolume"]) and h["hypervolume"] > 0
                             for h in algo.history if h["front_size"]))
+
+
+class Atkinson2Test(unittest.TestCase):
+    """f3_atk2 = sum_z p_z / A_z, minimised (Atkinson with inequality aversion 2)."""
+
+    def test_hand_checked_example(self):
+        # 3-zone example: A = (2.5, 5, 2), p = (4, 4, 4) -> 4/2.5 + 4/5 + 4/2 = 4.4
+        net = path3()
+        ev = evaluate(ONE_ROUTE, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0, measure="atk2"))
+        self.assertAlmostEqual(ev.atk2, 4.4, places=12)
+        self.assertEqual(ev.equity, ev.atk2)
+        self.assertFalse(ev.equity_max)
+        self.assertEqual(ev.equity_measure, "atk2")
+        self.assertEqual(ev.objectives, (ev.att, ev.trt, ev.atk2))
+        # EDE_2 = P / f3_atk2 = harmonic mean of A: 3 / (1/2.5 + 1/5 + 1/2)
+        self.assertAlmostEqual(12 / ev.atk2, 3 / (1 / 2.5 + 1 / 5 + 1 / 2), places=12)
+        self.assertAlmostEqual(float(ev.equity_contrib.sum()), ev.atk2, places=12)
+
+    def test_contributions_sum(self):
+        rng = np.random.default_rng(6)
+        for _ in range(20):
+            n = int(rng.integers(2, 12))
+            acc, p = rng.uniform(0.1, 50, n), rng.uniform(0, 10, n)
+            p[rng.integers(n)] = 0.0
+            f, c = atkinson2(acc, p)
+            self.assertAlmostEqual(float(c.sum()), f, places=10)
+            self.assertTrue(np.allclose(c, p / acc))
+
+    def test_monotone_in_every_zone(self):
+        # Raising any populated zone's accessibility lowers (improves) f3_atk2, strictly.
+        rng = np.random.default_rng(12)
+        for _ in range(200):
+            n = int(rng.integers(2, 10))
+            acc, p = rng.uniform(0.5, 100, n), rng.uniform(0.1, 10, n)
+            base = atkinson2(acc, p)[0]
+            for z in range(n):
+                up = acc.copy()
+                up[z] *= 1.0 + rng.uniform(1e-3, 2.0)
+                self.assertLess(atkinson2(up, p)[0], base)
+
+    def test_weighs_low_access_zones_more_than_log(self):
+        # The same absolute gain is worth more at a poor zone than at a rich one.
+        acc, p = np.array([1.0, 10.0]), np.ones(2)
+        poor, rich = acc + [1.0, 0.0], acc + [0.0, 1.0]
+        self.assertLess(atkinson2(poor, p)[0], atkinson2(rich, p)[0])
+        gain_atk2 = (atkinson2(acc, p)[0] - atkinson2(poor, p)[0]) / (atkinson2(acc, p)[0] - atkinson2(rich, p)[0])
+        gain_log = (log_mean(poor, p)[0] - log_mean(acc, p)[0]) / (log_mean(rich, p)[0] - log_mean(acc, p)[0])
+        self.assertGreater(gain_atk2, gain_log)      # aversion 2 favours the poor zone more than aversion 1
+
+    def test_unpopulated_and_unreachable(self):
+        f, c = atkinson2(np.array([2.0, 0.0, 4.0]), np.array([1.0, 0.0, 2.0]))
+        self.assertEqual(c[1], 0.0)
+        self.assertAlmostEqual(f, 1 / 2 + 2 / 4)
+        net = path3()
+        ev = evaluate([[0, 1]], net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0, measure="atk2"))
+        self.assertEqual(ev.atk2, math.inf)
+        self.assertGreater(ev.violation, 0.0)
+
+
+class Worst20MeasureTest(unittest.TestCase):
+    """worst20 as the objective: mean accessibility of the worst-served 20%, maximised."""
+
+    def test_through_evaluate(self):
+        net = path3()
+        ev = evaluate(ONE_ROUTE, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0, measure="worst20"))
+        self.assertAlmostEqual(ev.worst20, 2.0, places=12)
+        self.assertEqual(ev.equity, ev.worst20)
+        self.assertTrue(ev.equity_max)
+        self.assertEqual(ev.objectives, (ev.att, ev.trt, -ev.worst20))
+        self.assertAlmostEqual(float(ev.equity_contrib.sum()), ev.worst20, places=12)
+
+    def test_contributions_sum_and_match(self):
+        rng = np.random.default_rng(8)
+        for _ in range(50):
+            n = int(rng.integers(2, 12))
+            acc, p = rng.uniform(0.1, 50, n), rng.uniform(0, 10, n)
+            p[0] = max(p[0], 0.5)
+            w, c = worst_served_contrib(acc, p)
+            self.assertAlmostEqual(w, worst_served(acc, p), places=12)
+            self.assertAlmostEqual(float(c.sum()), w, places=10)
+            self.assertTrue((c >= 0).all())
+
+    def test_weakly_monotone(self):
+        # Raising any A_z never lowers worst20; raising a zone inside the worst group raises it.
+        rng = np.random.default_rng(9)
+        for _ in range(200):
+            n = int(rng.integers(2, 10))
+            acc, p = rng.uniform(0.5, 100, n), rng.uniform(0.1, 10, n)
+            base, c = worst_served_contrib(acc, p)
+            for z in range(n):
+                up = acc.copy()
+                up[z] *= 1.0 + rng.uniform(1e-3, 2.0)
+                self.assertGreaterEqual(worst_served(up, p), base - 1e-12)
+                if c[z] > 0:
+                    self.assertGreater(worst_served(up, p), base)
+
+    def test_only_the_worst_group_matters(self):
+        acc, p = np.array([1.0, 2.0, 50.0, 60.0, 70.0]), np.ones(5)       # worst 20% = zone 0
+        up = acc.copy()
+        up[4] = 1000.0
+        self.assertEqual(worst_served(up, p), worst_served(acc, p))
+
+
+class MeasureModesTest(unittest.TestCase):
+    def test_all_measures_reported_in_every_mode(self):
+        net = path3()
+        evs = {m: evaluate(TWO_ROUTES, net, 2, 8, 5.0, make_spec(net, beta=LN2, guard=0, measure=m))
+               for m in ("theil", "log", "atk2", "worst20")}
+        for m, e in evs.items():
+            for other in evs.values():
+                self.assertEqual((e.theil, e.f3_log, e.atk2, e.worst20, e.abar),
+                                 (other.theil, other.f3_log, other.atk2, other.worst20, other.abar))
+        self.assertEqual(evs["atk2"].objectives[2], evs["atk2"].atk2)
+        self.assertEqual(evs["worst20"].objectives[2], -evs["worst20"].worst20)
+
+    def test_nsga2_runs_for_new_measures(self):
+        net = grid_instance(4, 4, seed=3)
+        for m, pick in (("atk2", min), ("worst20", max)):
+            cfg = NSGA2Config(pop_size=20, generations=4, seed=1, n_routes=5, min_route_len=2, max_route_len=6,
+                              equity=make_spec(net, guard=0, measure=m), verbose=False)
+            algo = NSGA2(net, cfg)
+            _, front = algo.run()
+            self.assertTrue(front)
+            self.assertAlmostEqual(algo.history[-1]["best_equity"], pick(i.ev.equity for i in front), places=9)
+            self.assertTrue(all(math.isfinite(h["hypervolume"]) for h in algo.history if h["front_size"]))
 
 
 def brute_force_hv(points, ref):

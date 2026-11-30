@@ -69,9 +69,10 @@ def parse_args():
     eq = p.add_argument_group("equity objective (see docs/equity_objective.md)")
     eq.add_argument("--objectives", default="att,trt", choices=["att,trt", "att,trt,equity"],
                     help="att,trt (default) or att,trt,equity: add f3, an equity measure of zone accessibility")
-    eq.add_argument("--equity", default="theil", choices=["theil", "log"],
+    eq.add_argument("--equity", default="theil", choices=["theil", "log", "atk2", "worst20"],
                     help="theil: minimise the Theil index (default); log: maximise f3_log, the mean log "
-                    "accessibility (Atkinson equally-distributed equivalent, aversion 1)")
+                    "accessibility (Atkinson, aversion 1); atk2: minimise sum p_z/A_z (Atkinson, aversion 2); "
+                    "worst20: maximise the mean accessibility of the worst-served 20%% of the population")
     eq.add_argument("--beta", type=float, default=None,
                     help="decay of the accessibility weight exp(-beta*time); default ln 2 / the "
                     "demand-weighted median street travel time")
@@ -91,28 +92,29 @@ def save_results(out: Path, front, history, net) -> None:
     equity = front[0].ev.equity is not None
     with open(out / "pareto_front.csv", "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["id", "ATT", "TRT"] + (["f3_theil", "f3_log", "Abar", "worst20"] if equity else [])
+        w.writerow(["id", "ATT", "TRT"] + (["f3_theil", "f3_log", "f3_atk2", "Abar", "worst20"] if equity else [])
                    + ["d0", "d1", "d2", "d_un", "routes"])
         for k, ind in enumerate(front):
             e = ind.ev
             w.writerow([k, f"{e.att:.4f}", f"{e.trt:.2f}"]
-                       + ([f"{e.theil:.6f}", f"{e.f3_log:.6f}", f"{e.abar:.2f}", f"{e.worst20:.2f}"]
+                       + ([f"{e.theil:.6f}", f"{e.f3_log:.6f}", f"{e.atk2:.8g}", f"{e.abar:.2f}", f"{e.worst20:.2f}"]
                           if equity else [])
                        + [f"{e.d0:.2f}", f"{e.d1:.2f}", f"{e.d2:.2f}", f"{e.d_un:.2f}",
                           " | ".join("-".join(map(str, r)) for r in ind.routes)])
     with open(out / "pareto_front.json", "w") as f:
         json.dump([{"ATT": i.ev.att, "TRT": i.ev.trt}
-                   | ({"equity_measure": "log" if i.ev.equity_max else "theil", "f3": i.ev.equity,
-                       "f3_theil": i.ev.theil, "f3_log": i.ev.f3_log, "Abar": i.ev.abar, "worst20": i.ev.worst20,
+                   | ({"equity_measure": i.ev.equity_measure, "f3": i.ev.equity,
+                       "f3_theil": i.ev.theil, "f3_log": i.ev.f3_log, "f3_atk2": i.ev.atk2, "Abar": i.ev.abar,
+                       "worst20": i.ev.worst20,
                        "f3_zone_contributions": i.ev.equity_contrib.tolist()} if equity else {})
                    | {"d0": i.ev.d0, "d1": i.ev.d1, "d2": i.ev.d2, "d_un": i.ev.d_un, "routes": i.routes}
                    for i in front], f, indent=1)
     if equity:
         # Per-zone contributions of the optimised measure, per solution (rows) and zone
-        # (columns); each row sums to that solution's f3 (Theil index or f3_log).
+        # (columns); each row sums to that solution's f3 of the optimised measure.
         with open(out / "zone_contributions.csv", "w", newline="") as f:
             w = csv.writer(f)
-            w.writerow(["id", "f3_log" if front[0].ev.equity_max else "f3_theil"]
+            w.writerow(["id", f"f3_{front[0].ev.equity_measure}"]
                        + [f"zone_{z}" for z in range(net.n)])
             for k, ind in enumerate(front):
                 w.writerow([k, f"{ind.ev.equity:.8g}"] + [f"{c:.8g}" for c in ind.ev.equity_contrib])
@@ -155,7 +157,7 @@ def main():
     equity = None
     if a.objectives == "att,trt,equity":
         if a.guard is None:
-            a.guard = 0.0 if a.equity == "log" else 0.9
+            a.guard = 0.9 if a.equity == "theil" else 0.0
         ref_routes, ref_path = None, None
         if a.guard > 0:
             ref_path = Path(a.equity_ref) if a.equity_ref else (
@@ -171,8 +173,8 @@ def main():
             equity = make_spec(net, a.beta, a.guard, ref_routes, a.transfer_penalty, a.equity)
         except ValueError as e:
             raise SystemExit(f"error: {e}")
-        print(f"objectives: ATT, TRT, " + ("f3_log (equity, maximised)" if equity.maximise
-                                            else "f3 Theil (equity)") + f"  beta {equity.beta:.5f}"
+        print(f"objectives: ATT, TRT, f3 {equity.measure} (equity, "
+              + ("maximised" if equity.maximise else "minimised") + f")  beta {equity.beta:.5f}"
               + ("" if a.beta else f" (ln 2 / median street time {median_street_time(net):g})")
               + (f"  guard Abar >= {a.guard:g} x {equity.abar_ref:.2f} ({ref_path.name})" if a.guard > 0
                  else "  guard off"))
@@ -199,7 +201,8 @@ def main():
     for label, ind in extremes:
         e = ind.ev
         print(f"\n{label}: ATT={e.att:.3f}  TRT={e.trt:.1f}  "
-              + (f"Theil={e.theil:.5f}  f3_log={e.f3_log:.5f}  Abar={e.abar:.1f}  worst20={e.worst20:.1f}  "
+              + (f"Theil={e.theil:.5f}  f3_log={e.f3_log:.5f}  atk2={e.atk2:.6g}  Abar={e.abar:.1f}  "
+                 f"worst20={e.worst20:.1f}  "
                  if equity is not None else "")
               + f"d0={e.d0:.1f}% d1={e.d1:.1f}% d2={e.d2:.1f}% d_un={e.d_un:.1f}%")
         for r in ind.routes:
