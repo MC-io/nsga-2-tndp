@@ -22,6 +22,7 @@ import time
 from dataclasses import dataclass, field
 from functools import cached_property
 
+from .equity import EquitySpec
 from .evaluation import Evaluation, canonical_route, evaluate
 from .network import TransitNetwork
 from .operators import RouteConstraints, RouteSet, crossover, initial_route_set, mutate, repair
@@ -47,6 +48,7 @@ class NSGA2Config:
     p_random: float = 0.2               # demand mode: share of uniform (unguided) stop picks
     restrict_init: bool = False         # demand mode: init only from OD pairs with valid-length paths
     mutation_weights: dict[str, float] = field(default_factory=dict)
+    equity: EquitySpec | None = None    # set -> third objective f3 (equity) and the accessibility guard
     workers: int = 1                    # processes evaluating offspring; 0 = all CPU cores
     verbose: bool = True
     log_every: int = 10
@@ -60,7 +62,7 @@ class Individual:
     crowding: float = 0.0
 
     @property
-    def objectives(self) -> tuple[float, float]:
+    def objectives(self) -> tuple[float, ...]:
         return self.ev.objectives
 
     @property
@@ -152,14 +154,39 @@ def hypervolume_2d(points: list[tuple[float, float]], ref: tuple[float, float]) 
     return hv
 
 
+def hypervolume_3d(points: list[tuple[float, float, float]], ref: tuple[float, float, float]) -> float:
+    """Exact 3-D hypervolume (minimisation) by slicing along the third objective:
+    between consecutive third-objective values the dominated region is the 2-D
+    hypervolume of the points seen so far.  O(n^2 log n), plenty for fronts of a
+    few hundred points."""
+    pts = sorted((p for p in points if all(x < r for x, r in zip(p, ref))), key=lambda p: p[2])
+    hv = 0.0
+    for k, p in enumerate(pts):
+        z_next = pts[k + 1][2] if k + 1 < len(pts) else ref[2]
+        if z_next > p[2]:
+            hv += hypervolume_2d([q[:2] for q in pts[:k + 1]], ref[:2]) * (z_next - p[2])
+    return hv
+
+
+def hypervolume(points: list[tuple[float, ...]], ref: tuple[float, ...]) -> float:
+    return hypervolume_2d(points, ref) if len(ref) == 2 else hypervolume_3d(points, ref)
+
+
+def normalise(points, ideal, ref) -> list[tuple[float, ...]]:
+    """Map each objective linearly so that ``ideal`` -> 0 and ``ref`` -> 1 (the
+    reference point becomes (1, ..., 1) and HV the dominated share of that box)."""
+    return [tuple((x - lo) / (hi - lo) for x, lo, hi in zip(p, ideal, ref)) for p in points]
+
+
 # Worker processes receive the instance once (via the pool initializer) instead
 # of with every task.
 _worker_args: tuple | None = None
 
 
-def _init_worker(net: TransitNetwork, min_len: int, max_len: int, penalty: float) -> None:
+def _init_worker(net: TransitNetwork, min_len: int, max_len: int, penalty: float,
+                 equity: EquitySpec | None = None) -> None:
     global _worker_args
-    _worker_args = (net, min_len, max_len, penalty)
+    _worker_args = (net, min_len, max_len, penalty, equity)
 
 
 def _evaluate_in_worker(routes: RouteSet) -> Evaluation:
@@ -190,8 +217,9 @@ class NSGA2:
         self._cache: dict = {}
         self._pool = None
         self._workers = 1
+        self.n_obj = 2 if cfg.equity is None else 3
         self.history: list[dict] = []
-        self.hv_ref: tuple[float, float] | None = None
+        self.hv_ref: tuple[float, ...] | None = None
 
     # ------------------------------------------------------------ evaluation
     def _evaluate_all(self, inds: list[Individual]) -> list[Individual]:
@@ -207,8 +235,8 @@ class NSGA2:
                 chunk = max(1, len(route_sets) // (4 * self._workers))
                 evs = self._pool.map(_evaluate_in_worker, route_sets, chunksize=chunk)
             else:
-                evs = [evaluate(r, self.net, self.cons.min_len, self.cons.max_len, self.cfg.transfer_penalty)
-                       for r in route_sets]
+                evs = [evaluate(r, self.net, self.cons.min_len, self.cons.max_len, self.cfg.transfer_penalty,
+                                self.cfg.equity) for r in route_sets]
             self._cache.update(zip(keys, evs))
         for ind in inds:
             ind.ev = self._cache[ind.key]
@@ -269,23 +297,30 @@ class NSGA2:
         front = [i for i in pop if i.rank == 0 and i.feasible]
         feas = [i for i in pop if i.feasible]
         if self.hv_ref is None and feas:
-            self.hv_ref = (1.1 * max(i.objectives[0] for i in feas),
-                           1.1 * max(i.objectives[1] for i in feas))
+            worst = [max(i.objectives[m] for i in feas) for m in range(self.n_obj)]
+            # -f3_log is negative: 1.1 x worst would lie inside the front
+            self.hv_ref = tuple(1.1 * w if w >= 0 else 0.9 * w for w in worst)
         rec = {
             "generation": gen,
             "feasible": len(feas),
             "front_size": len(front),
             "best_att": min((i.objectives[0] for i in front), default=math.nan),
             "best_trt": min((i.objectives[1] for i in front), default=math.nan),
-            "hypervolume": hypervolume_2d([i.objectives for i in front], self.hv_ref) if self.hv_ref else math.nan,
+        }
+        if self.n_obj == 3:
+            best = min((i.objectives[2] for i in front), default=math.nan)
+            rec["best_equity"] = -best if self.cfg.equity.maximise else best      # natural sense
+        rec.update({
+            "hypervolume": hypervolume([i.objectives for i in front], self.hv_ref) if self.hv_ref else math.nan,
             "evaluations": len(self._cache),
             "seconds": time.perf_counter() - t0,
-        }
+        })
         self.history.append(rec)
         if self.cfg.verbose and (gen % self.cfg.log_every == 0 or gen == self.cfg.generations):
             print(f"gen {gen:4d} | feasible {rec['feasible']:4d} | front {rec['front_size']:3d} | "
                   f"best ATT {rec['best_att']:8.3f} | best TRT {rec['best_trt']:8.1f} | "
-                  f"HV {rec['hypervolume']:12.2f} | {rec['seconds']:7.1f}s")
+                  + (f"best f3 {rec['best_equity']:.5f} | " if self.n_obj == 3 else "")
+                  + f"HV {rec['hypervolume']:12.2f} | {rec['seconds']:7.1f}s")
 
     # ------------------------------------------------------------------ run
     def run(self) -> tuple[list[Individual], list[Individual]]:
@@ -295,7 +330,7 @@ class NSGA2:
             return self._run()
         # On Windows the workers re-import the caller's main module, so scripts
         # using workers > 1 need an ``if __name__ == "__main__":`` guard.
-        args = (self.net, self.cons.min_len, self.cons.max_len, self.cfg.transfer_penalty)
+        args = (self.net, self.cons.min_len, self.cons.max_len, self.cfg.transfer_penalty, self.cfg.equity)
         with mp.Pool(workers, initializer=_init_worker, initargs=args) as pool:
             self._pool, self._workers = pool, workers
             try:

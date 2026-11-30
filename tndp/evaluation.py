@@ -6,13 +6,17 @@ Objectives (both minimised), following Mumford (2013):
   plus a fixed penalty for every transfer.
 * f2 - operator cost: total route time (TRT), the sum of the one-way travel
   times of all routes.
+* f3 (optional, only with an :class:`~tndp.equity.EquitySpec`) - equity of the
+  zones' accessibility: the Theil index (minimised) or f3_log, the mean log
+  accessibility (maximised; the objective is then -f3_log), see :mod:`tndp.equity`.
 
 Constraints (aggregated into a single violation value, 0 = feasible):
 
 * every route has between ``min_len`` and ``max_len`` stops,
 * every node of the street network is served by at least one route,
 * all OD demand can be satisfied (the route set is connected),
-* no two routes are identical.
+* no two routes are identical,
+* (with f3 only) mean accessibility >= guard x that of a reference route set.
 
 Passenger assignment
 --------------------
@@ -37,10 +41,13 @@ reference implementation (:func:`_assign_python`).  Both give the same result.
 from __future__ import annotations
 
 import heapq
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
 
+from .equity import (WORST_SHARE, EquitySpec, accessibility, atkinson2, guard_shortfall, log_mean, theil,
+                     worst_served_contrib)
 from .network import INF, TransitNetwork
 
 try:
@@ -66,10 +73,24 @@ class Evaluation:
     unserved: float = 0.0       # % of demand that cannot be served at all
     uncovered_nodes: int = 0
     details: dict = field(default_factory=dict)
+    # --- equity objective, only set when evaluated with an EquitySpec
+    equity: float | None = None             # f3 of the selected measure, natural sense
+    equity_measure: str = ""                # theil, log, atk2 or worst20
+    equity_max: bool = False                # True when f3 is maximised (log, worst20)
+    theil: float = math.nan                 # Theil index, reported for every measure
+    f3_log: float = math.nan                # mean log accessibility, reported for every measure
+    atk2: float = math.nan                  # sum_z p_z / A_z (Atkinson, aversion 2), reported for every measure
+    abar: float = math.nan                  # population-weighted mean accessibility
+    worst20: float = math.nan               # mean accessibility of the worst-served 20% of population
+    worst_q: float = math.nan               # worst20 objective only: its population share q
+    guard_shortfall: float = 0.0            # part of `violation` due to the accessibility guard
+    equity_contrib: np.ndarray | None = None    # per-zone contributions of the selected measure, sum = f3
 
     @property
-    def objectives(self) -> tuple[float, float]:
-        return (self.att, self.trt)
+    def objectives(self) -> tuple[float, ...]:
+        if self.equity is None:
+            return (self.att, self.trt)
+        return (self.att, self.trt, -self.equity if self.equity_max else self.equity)
 
 
 def assign_passengers(routes: list[list[int]], net: TransitNetwork, transfer_penalty: float):
@@ -204,7 +225,7 @@ def canonical_route(route) -> tuple[int, ...]:
 
 
 def evaluate(routes: list[list[int]], net: TransitNetwork, min_len: int, max_len: int,
-             transfer_penalty: float) -> Evaluation:
+             transfer_penalty: float, equity: EquitySpec | None = None) -> Evaluation:
     D = net.demand
     total = net.total_demand
 
@@ -234,7 +255,26 @@ def evaluate(routes: list[list[int]], net: TransitNetwork, min_len: int, max_len
                  + (unserved / total if total > 0 else 0.0)
                  + len_viol / max(1, max_len)
                  + duplicates)
-    return Evaluation(att=att, trt=trt, violation=violation,
-                      d0=d0, d1=d1, d2=d2, d_un=max(0.0, 100.0 - d0 - d1 - d2),
-                      unserved=100.0 * unserved / total if total > 0 else 0.0,
-                      uncovered_nodes=uncovered)
+    ev = Evaluation(att=att, trt=trt, violation=violation,
+                    d0=d0, d1=d1, d2=d2, d_un=max(0.0, 100.0 - d0 - d1 - d2),
+                    unserved=100.0 * unserved / total if total > 0 else 0.0,
+                    uncovered_nodes=uncovered)
+
+    # ---- equity (f3) and the accessibility guard
+    if equity is not None:
+        acc = accessibility(time, equity.opportunities, equity.beta)
+        ev.theil, theil_contrib, ev.abar = theil(acc, equity.population)
+        ev.f3_log, log_contrib = log_mean(acc, equity.population)
+        ev.atk2, atk2_contrib = atkinson2(acc, equity.population)
+        worst = worst_served_contrib(acc, equity.population)
+        ev.worst20 = worst[0]
+        ev.equity_measure, ev.equity_max = equity.measure, equity.maximise
+        if equity.measure == "worst20":
+            ev.worst_q = equity.worst_q
+            if equity.worst_q != WORST_SHARE:
+                worst = worst_served_contrib(acc, equity.population, equity.worst_q)
+        ev.equity, ev.equity_contrib = {"theil": (ev.theil, theil_contrib), "log": (ev.f3_log, log_contrib),
+                                        "atk2": (ev.atk2, atk2_contrib), "worst20": worst}[equity.measure]
+        ev.guard_shortfall = guard_shortfall(ev.abar, equity)
+        ev.violation += ev.guard_shortfall
+    return ev

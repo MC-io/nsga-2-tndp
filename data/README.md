@@ -28,6 +28,11 @@ node `k-1` in this project.
 
 Transfer penalty 5 minutes (the default).
 
+`mandl_equity_ref.json` and `mumford0_equity_ref.json` hold the reference route set R_ref of the
+equity objective's accessibility guard (best-ATT solution of a 2-objective seed-1 run), β and the
+covering 3-D hypervolume references (`hv3` for Theil, `hv3_log` for f3_log); made by
+`tools/equity_experiment.py` (`docs/equity_objective.md`).
+
 `mandl_literature_solutions.txt` holds published Mandl route sets from many papers
 (1-based node ids, as in the papers).
 

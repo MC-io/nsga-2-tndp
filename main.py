@@ -10,6 +10,16 @@ Your own city (travel-time matrix or edge list + OD matrix)::
 
     python main.py --network data/example_network.csv --demand data/example_demand.txt \
         --routes 6 --min-len 2 --max-len 8 --pop 100 --gens 200 --seed 1
+
+Third objective, equity of accessibility (the accessibility guard needs
+data/<name>_equity_ref.json, see tools/equity_experiment.py, or --guard 0)::
+
+    python main.py --network data/mandl_network.csv --demand data/mandl_demand.txt \
+        --routes 6 --min-len 2 --max-len 8 --gens 300 --seed 1 --objectives att,trt,equity
+
+    (default --equity worst20: maximise the mean accessibility of the worst-served
+    20% of the population, --worst-q changes the share; --equity theil|log|atk2 are
+    alternatives, the guard is on by default only with theil)
 """
 
 from __future__ import annotations
@@ -22,6 +32,7 @@ import sys
 from pathlib import Path
 
 from tndp import NSGA2, NSGA2Config, grid_instance, load_network
+from tndp.equity import default_reference_path, load_reference, make_spec, median_street_time
 
 
 def parse_args():
@@ -57,6 +68,24 @@ def parse_args():
                     help="demand operators: draw initial demand-guided routes only from OD pairs whose "
                     "shortest path already has min-len..max-len stops (off by default; hurts Mumford3)")
 
+    eq = p.add_argument_group("equity objective (see docs/equity_objective.md)")
+    eq.add_argument("--objectives", default="att,trt", choices=["att,trt", "att,trt,equity"],
+                    help="att,trt (default) or att,trt,equity: add f3, an equity measure of zone accessibility")
+    eq.add_argument("--equity", default="worst20", choices=["worst20", "theil", "log", "atk2"],
+                    help="worst20 (default): maximise the mean accessibility of the worst-served share "
+                    "--worst-q of the population; theil: minimise the Theil index; log: maximise f3_log, the "
+                    "mean log accessibility (Atkinson, aversion 1); atk2: minimise sum p_z/A_z (Atkinson, aversion 2)")
+    eq.add_argument("--worst-q", type=float, default=0.2,
+                    help="--equity worst20: population share of the worst-served group (default 0.2)")
+    eq.add_argument("--beta", type=float, default=None,
+                    help="decay of the accessibility weight exp(-beta*time); default ln 2 / the "
+                    "demand-weighted median street travel time")
+    eq.add_argument("--guard", type=float, default=None,
+                    help="require mean accessibility >= GUARD x that of the reference route set "
+                    "(0 = off; default 0.9 with --equity theil, off otherwise)")
+    eq.add_argument("--equity-ref", help="reference route set for the guard (default: "
+                    "<name>_equity_ref.json next to the <name>_network file)")
+
     p.add_argument("--out", default="results", help="output directory")
     p.add_argument("--quiet", action="store_true")
     return p.parse_args()
@@ -64,16 +93,40 @@ def parse_args():
 
 def save_results(out: Path, front, history, net) -> None:
     out.mkdir(parents=True, exist_ok=True)
+    equity = front[0].ev.equity is not None
+    # worst20 objective with q != 0.2: one more column with the optimised value
+    q = front[0].ev.worst_q if equity and front[0].ev.equity_measure == "worst20" else 0.2
+    worst_q_col = [f"worst_q{q:g}"] if q != 0.2 else []
     with open(out / "pareto_front.csv", "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["id", "ATT", "TRT", "d0", "d1", "d2", "d_un", "routes"])
+        w.writerow(["id", "ATT", "TRT"] + (["f3_theil", "f3_log", "f3_atk2", "Abar", "worst20"] if equity else [])
+                   + worst_q_col + ["d0", "d1", "d2", "d_un", "routes"])
         for k, ind in enumerate(front):
             e = ind.ev
-            w.writerow([k, f"{e.att:.4f}", f"{e.trt:.2f}", f"{e.d0:.2f}", f"{e.d1:.2f}",
-                        f"{e.d2:.2f}", f"{e.d_un:.2f}", " | ".join("-".join(map(str, r)) for r in ind.routes)])
+            w.writerow([k, f"{e.att:.4f}", f"{e.trt:.2f}"]
+                       + ([f"{e.theil:.6f}", f"{e.f3_log:.6f}", f"{e.atk2:.8g}", f"{e.abar:.2f}", f"{e.worst20:.2f}"]
+                          if equity else [])
+                       + ([f"{e.equity:.2f}"] if worst_q_col else [])
+                       + [f"{e.d0:.2f}", f"{e.d1:.2f}", f"{e.d2:.2f}", f"{e.d_un:.2f}",
+                          " | ".join("-".join(map(str, r)) for r in ind.routes)])
     with open(out / "pareto_front.json", "w") as f:
-        json.dump([{"ATT": i.ev.att, "TRT": i.ev.trt, "d0": i.ev.d0, "d1": i.ev.d1, "d2": i.ev.d2,
-                    "d_un": i.ev.d_un, "routes": i.routes} for i in front], f, indent=1)
+        json.dump([{"ATT": i.ev.att, "TRT": i.ev.trt}
+                   | ({"equity_measure": i.ev.equity_measure, "f3": i.ev.equity,
+                       "f3_theil": i.ev.theil, "f3_log": i.ev.f3_log, "f3_atk2": i.ev.atk2, "Abar": i.ev.abar,
+                       "worst20": i.ev.worst20}
+                      | ({"worst_q": i.ev.worst_q} if i.ev.equity_measure == "worst20" else {})
+                      | {"f3_zone_contributions": i.ev.equity_contrib.tolist()} if equity else {})
+                   | {"d0": i.ev.d0, "d1": i.ev.d1, "d2": i.ev.d2, "d_un": i.ev.d_un, "routes": i.routes}
+                   for i in front], f, indent=1)
+    if equity:
+        # Per-zone contributions of the optimised measure, per solution (rows) and zone
+        # (columns); each row sums to that solution's f3 of the optimised measure.
+        with open(out / "zone_contributions.csv", "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["id", f"f3_{front[0].ev.equity_measure}" + (f"_q{q:g}" if worst_q_col else "")]
+                       + [f"zone_{z}" for z in range(net.n)])
+            for k, ind in enumerate(front):
+                w.writerow([k, f"{ind.ev.equity:.8g}"] + [f"{c:.8g}" for c in ind.ev.equity_contrib])
     with open(out / "history.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(history[0]))
         w.writeheader()
@@ -110,10 +163,38 @@ def main():
                                          + (", restricted init" if a.restrict_init else "") + ")"
                                          if a.operators == "demand" else ""))
 
+    equity = None
+    if a.objectives == "att,trt,equity":
+        if a.worst_q != 0.2 and a.equity != "worst20":
+            raise SystemExit("error: --worst-q applies only to --equity worst20")
+        if a.guard is None:
+            a.guard = 0.9 if a.equity == "theil" else 0.0
+        ref_routes, ref_path = None, None
+        if a.guard > 0:
+            ref_path = Path(a.equity_ref) if a.equity_ref else (
+                default_reference_path(a.network) if a.network else None)
+            if ref_path is None or not ref_path.exists():
+                raise SystemExit("error: the accessibility guard needs a reference route set: give "
+                                 "--equity-ref (see tools/equity_experiment.py ref) or --guard 0")
+            try:
+                ref_routes = load_reference(ref_path)["ref_solution"]["routes"]
+            except (ValueError, OSError) as e:
+                raise SystemExit(f"error: {e}")
+        try:
+            equity = make_spec(net, a.beta, a.guard, ref_routes, a.transfer_penalty, a.equity, a.worst_q)
+        except ValueError as e:
+            raise SystemExit(f"error: {e}")
+        print(f"objectives: ATT, TRT, f3 {equity.measure}"
+              + (f" q={equity.worst_q:g}" if equity.measure == "worst20" else "") + " (equity, "
+              + ("maximised" if equity.maximise else "minimised") + f")  beta {equity.beta:.5f}"
+              + ("" if a.beta else f" (ln 2 / median street time {median_street_time(net):g})")
+              + (f"  guard Abar >= {a.guard:g} x {equity.abar_ref:.2f} ({ref_path.name})" if a.guard > 0
+                 else "  guard off"))
+
     cfg = NSGA2Config(pop_size=a.pop, generations=a.gens, crossover_prob=a.pc, mutation_prob=a.pm,
                       seed=a.seed, n_routes=a.routes, min_route_len=a.min_len, max_route_len=a.max_len,
                       transfer_penalty=a.transfer_penalty, operators=a.operators, p_random=a.p_random,
-                      restrict_init=a.restrict_init,
+                      restrict_init=a.restrict_init, equity=equity,
                       workers=a.workers, verbose=not a.quiet)
     try:
         algo = NSGA2(net, cfg)
@@ -125,10 +206,19 @@ def main():
         print("no feasible route set found - try more routes or a larger max length")
         return
     print(f"\nPareto front: {len(front)} route sets")
-    for label, ind in (("best for passengers", front[0]), ("best for operator", front[-1])):
+    extremes = [("best for passengers", front[0]), ("best for operator", front[-1])]
+    if equity is not None:
+        extremes[1] = ("best for operator", min(front, key=lambda i: (i.ev.trt, i.ev.att)))
+        extremes.append(("best for equity", min(front, key=lambda i: i.objectives[2])))
+    for label, ind in extremes:
         e = ind.ev
         print(f"\n{label}: ATT={e.att:.3f}  TRT={e.trt:.1f}  "
-              f"d0={e.d0:.1f}% d1={e.d1:.1f}% d2={e.d2:.1f}% d_un={e.d_un:.1f}%")
+              + (f"Theil={e.theil:.5f}  f3_log={e.f3_log:.5f}  atk2={e.atk2:.6g}  Abar={e.abar:.1f}  "
+                 f"worst20={e.worst20:.1f}  "
+                 + (f"worst_q{e.worst_q:g}={e.equity:.1f}  " if e.equity_measure == "worst20" and e.worst_q != 0.2
+                    else "")
+                 if equity is not None else "")
+              + f"d0={e.d0:.1f}% d1={e.d1:.1f}% d2={e.d2:.1f}% d_un={e.d_un:.1f}%")
         for r in ind.routes:
             print("   ", "-".join(map(str, r)))
     save_results(Path(a.out), front, algo.history, net)
