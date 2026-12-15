@@ -20,6 +20,11 @@ data/<name>_equity_ref.json, see tools/equity_experiment.py, or --guard 0)::
     (default --equity worst20: maximise the mean accessibility of the worst-served
     20% of the population, --worst-q changes the share; --equity theil|log|atk2 are
     alternatives, the guard is on by default only with theil)
+
+A real city (data/<name>/city.json; route constraints default to the city's), with
+walking access time at both ends of every trip (see docs/arequipa_evaluator.md)::
+
+    python main.py --city arequipa --access tobler --gens 20 --seed 1
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ import sys
 from pathlib import Path
 
 from tndp import NSGA2, NSGA2Config, grid_instance, load_network
+from tndp.city import load_city
 from tndp.equity import default_reference_path, load_reference, make_spec, median_street_time
 
 
@@ -44,6 +50,14 @@ def parse_args():
     src.add_argument("--coords", help="optional n x 2 node coordinates for the route map "
                      "(without it a layout is computed from travel times)")
     src.add_argument("--synthetic", metavar="RxC", help="use a random grid city instead, e.g. 6x6")
+    src.add_argument("--city", help="a real city instead: a name under data/ (e.g. arequipa) or a folder "
+                     "with city.json; --routes/--min-len/--max-len default to the city's values")
+    src.add_argument("--od", help="--city: O-D matrix name (default: the city's, v1_central for Arequipa; "
+                     "e.g. v1_beta1.35_draw03 for an ensemble member in the city folder) or a *_demand.txt file")
+    src.add_argument("--access", default="none", choices=["none", "flat", "tobler"],
+                     help="--city: walking time between zone and stop, added at both ends of every trip "
+                     "(to ATT and to the accessibility of the equity objective): none (default), "
+                     "flat (5 km/h) or tobler (with slope)")
 
     ga = p.add_argument_group("NSGA-II")
     ga.add_argument("--pop", type=int, default=100)
@@ -55,9 +69,9 @@ def parse_args():
                     help="parallel processes for evaluation (0 = all CPU cores); worth it on large instances")
 
     tn = p.add_argument_group("transit network")
-    tn.add_argument("--routes", type=int, default=6, help="number of routes")
-    tn.add_argument("--min-len", type=int, default=2, help="min stops per route")
-    tn.add_argument("--max-len", type=int, default=8, help="max stops per route")
+    tn.add_argument("--routes", type=int, default=None, help="number of routes (default 6, or the city's)")
+    tn.add_argument("--min-len", type=int, default=None, help="min stops per route (default 2, or the city's)")
+    tn.add_argument("--max-len", type=int, default=None, help="max stops per route (default 8, or the city's)")
     tn.add_argument("--transfer-penalty", type=float, default=5.0)
     tn.add_argument("--operators", default="random", choices=["random", "demand"],
                     help="how stops are added when routes grow: uniformly at random (the original "
@@ -144,7 +158,18 @@ def save_results(out: Path, front, history, net) -> None:
 def main():
     sys.stdout.reconfigure(line_buffering=True)  # show progress live even when redirected
     a = parse_args()
-    if a.synthetic:
+    city = None
+    if (a.od or a.access != "none") and not a.city:
+        raise SystemExit("error: --od and --access need --city")
+    if a.city:
+        if a.synthetic or a.network or a.demand:
+            raise SystemExit("error: give --city or --network/--demand or --synthetic, not several")
+        try:
+            city = load_city(a.city, a.od, a.access)
+        except (ValueError, OSError, KeyError) as e:
+            raise SystemExit(f"error: {e}")
+        net = city.net
+    elif a.synthetic:
         r, c = map(int, a.synthetic.lower().split("x"))
         net = grid_instance(r, c, seed=a.seed or 0)
     elif a.network and a.demand:
@@ -153,7 +178,14 @@ def main():
         except (ValueError, OSError) as e:
             raise SystemExit(f"error: {e}")
     else:
-        raise SystemExit("give --network and --demand, or --synthetic RxC")
+        raise SystemExit("give --network and --demand, --city NAME, or --synthetic RxC")
+    defaults = (city.n_routes, city.min_len, city.max_len) if city else (6, 2, 8)
+    a.routes, a.min_len, a.max_len = (d if v is None else v
+                                      for v, d in zip((a.routes, a.min_len, a.max_len), defaults))
+    if city:
+        print(f"city: {city.name} ({city.folder})  O-D {city.od} ({city.od_check})  access {city.access_mode}"
+              + (f" (mean {net.access.mean():.2f} min per trip end)" if net.access is not None else "")
+              + f"  routes {a.routes}, {a.min_len}-{a.max_len} zones")
     n_edges = sum(len(x) for x in net.adj) // 2
     print(f"instance: {net.n} nodes, {n_edges} links, total demand {net.total_demand:.0f}")
     if a.seed is None:
@@ -172,7 +204,8 @@ def main():
         ref_routes, ref_path = None, None
         if a.guard > 0:
             ref_path = Path(a.equity_ref) if a.equity_ref else (
-                default_reference_path(a.network) if a.network else None)
+                default_reference_path(a.network) if a.network else
+                city.folder / f"{city.name}_equity_ref.json" if city else None)
             if ref_path is None or not ref_path.exists():
                 raise SystemExit("error: the accessibility guard needs a reference route set: give "
                                  "--equity-ref (see tools/equity_experiment.py ref) or --guard 0")
@@ -181,7 +214,8 @@ def main():
             except (ValueError, OSError) as e:
                 raise SystemExit(f"error: {e}")
         try:
-            equity = make_spec(net, a.beta, a.guard, ref_routes, a.transfer_penalty, a.equity, a.worst_q)
+            equity = make_spec(net, a.beta, a.guard, ref_routes, a.transfer_penalty, a.equity, a.worst_q,
+                               population=city.population if city else None)
         except ValueError as e:
             raise SystemExit(f"error: {e}")
         print(f"objectives: ATT, TRT, f3 {equity.measure}"

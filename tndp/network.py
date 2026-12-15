@@ -30,7 +30,8 @@ class TransitNetwork:
     """Street graph, OD demand and all-pairs shortest paths."""
 
     def __init__(self, n_nodes: int, edges: dict[tuple[int, int], float],
-                 demand: np.ndarray, coords: np.ndarray | None = None):
+                 demand: np.ndarray, coords: np.ndarray | None = None,
+                 access: np.ndarray | None = None):
         self.n = n_nodes
         self.adj: list[dict[int, float]] = [dict() for _ in range(n_nodes)]
         for (u, v), t in edges.items():
@@ -56,6 +57,15 @@ class TransitNetwork:
         # Undirected demand between unordered pairs, used to bias route generation.
         self.sym_demand = np.triu(demand + demand.T, k=1)
         self.coords = coords
+        # Walking time between each zone and its stop (minutes), added at both ends of
+        # every trip by the evaluation; None = no access time (the benchmarks).
+        if access is not None:
+            access = np.array(access, dtype=float)
+            if access.shape != (n_nodes,):
+                raise ValueError(f"access times have shape {access.shape}, expected ({n_nodes},)")
+            if not np.isfinite(access).all() or (access < 0).any():
+                raise ValueError("access times must be finite and >= 0")
+        self.access = access
 
         self.dist, self._pred = self._all_pairs_shortest_paths()
         if np.isinf(self.dist).any():

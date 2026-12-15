@@ -27,9 +27,11 @@ runs) are computed for every solution; the measure only decides which one is the
 third objective.
 
 For a route set R, with tau_zk the passenger trip time from z to k (in-vehicle
-time plus the transfer penalty per transfer, from the passenger assignment):
+time plus the transfer penalty per transfer, from the passenger assignment, plus the
+walking access time at both ends when the network has access times):
 
-* population of zone z:      p_z = sum_j d_zj   (outgoing demand, a proxy)
+* population of zone z:      p_z = sum_j d_zj   (outgoing demand, a proxy; a city with
+                             census data passes its population to make_spec instead)
 * opportunities at zone k:   O_k = sum_i d_ik   (attracted demand, a proxy)
 * accessibility of zone z:   A_z = sum_{k != z} O_k exp(-beta tau_zk)
 * population-weighted mean:  Abar = (1/P) sum_z p_z A_z,  P = sum_z p_z
@@ -173,19 +175,23 @@ def zone_weights(net) -> tuple[np.ndarray, np.ndarray]:
     return net.demand.sum(axis=1), net.demand.sum(axis=0)
 
 
-def mean_accessibility(routes, net, beta: float, transfer_penalty: float) -> float:
-    from .evaluation import assign_passengers
+def mean_accessibility(routes, net, beta: float, transfer_penalty: float,
+                       population: np.ndarray | None = None) -> float:
+    from .evaluation import passenger_times
     p, opp = zone_weights(net)
-    time, _ = assign_passengers(routes, net, transfer_penalty)
+    if population is not None:
+        p = population
+    time, _ = passenger_times(routes, net, transfer_penalty)
     return theil(accessibility(time, opp, beta), p)[2]
 
 
 def make_spec(net, beta: float | None = None, guard: float = 0.9, ref_routes=None,
               transfer_penalty: float = 5.0, measure: str = "worst20",
-              worst_q: float = WORST_SHARE) -> EquitySpec:
+              worst_q: float = WORST_SHARE, population: np.ndarray | None = None) -> EquitySpec:
     """Equity data for ``net``.  Abar_ref is recomputed from ``ref_routes`` with the
     given beta, so the guard stays consistent when beta is overridden.  ``worst_q`` is
-    the population share of the worst20 objective (ignored by the other measures)."""
+    the population share of the worst20 objective (ignored by the other measures).
+    ``population`` replaces the outgoing-demand proxy p_z (e.g. census population)."""
     if beta is None:
         beta = default_beta(net)
     if beta <= 0 or not math.isfinite(beta):
@@ -199,7 +205,11 @@ def make_spec(net, beta: float | None = None, guard: float = 0.9, ref_routes=Non
     if guard > 0 and ref_routes is None:
         raise ValueError("the accessibility guard needs a reference route set (or guard 0)")
     p, opp = zone_weights(net)
-    abar_ref = mean_accessibility(ref_routes, net, beta, transfer_penalty) if guard > 0 else None
+    if population is not None:
+        p = np.array(population, dtype=float)
+        if p.shape != (net.n,) or (p < 0).any() or p.sum() <= 0:
+            raise ValueError(f"population must be {net.n} values >= 0 with a positive sum")
+    abar_ref = mean_accessibility(ref_routes, net, beta, transfer_penalty, p) if guard > 0 else None
     return EquitySpec(beta=beta, population=p, opportunities=opp, abar_ref=abar_ref, guard=guard,
                       measure=measure, worst_q=worst_q)
 

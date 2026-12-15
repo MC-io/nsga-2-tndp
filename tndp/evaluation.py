@@ -3,7 +3,8 @@
 Objectives (both minimised), following Mumford (2013):
 
 * f1 - passenger cost: average travel time per passenger (ATT), in-vehicle time
-  plus a fixed penalty for every transfer.
+  plus a fixed penalty for every transfer (plus the walking access time at both
+  ends when the network has ``access`` times, see :func:`passenger_times`).
 * f2 - operator cost: total route time (TRT), the sum of the one-way travel
   times of all routes.
 * f3 (optional, only with an :class:`~tndp.equity.EquitySpec`) - equity of the
@@ -99,6 +100,18 @@ def assign_passengers(routes: list[list[int]], net: TransitNetwork, transfer_pen
     if _sp_dijkstra is not None:
         return _assign_scipy(routes, net, transfer_penalty)
     return _assign_python(routes, net, transfer_penalty)
+
+
+def passenger_times(routes: list[list[int]], net: TransitNetwork, transfer_penalty: float):
+    """:func:`assign_passengers` with the walking access time added at both ends:
+    time[o, d] + access[o] + access[d] for every reachable pair o != d.  Access is the
+    same whatever the itinerary, so it does not change route choice or transfers.
+    Without ``net.access`` this is exactly :func:`assign_passengers`."""
+    time, transfers = assign_passengers(routes, net, transfer_penalty)
+    if net.access is not None:
+        time = time + net.access[:, None] + net.access[None, :]     # inf stays inf
+        np.fill_diagonal(time, 0.0)
+    return time, transfers
 
 
 def _assign_scipy(routes: list[list[int]], net: TransitNetwork, transfer_penalty: float):
@@ -237,7 +250,7 @@ def evaluate(routes: list[list[int]], net: TransitNetwork, min_len: int, max_len
     duplicates = len(keys) - len(set(keys))
 
     # ---- passenger cost
-    time, transfers = assign_passengers(routes, net, transfer_penalty)
+    time, transfers = passenger_times(routes, net, transfer_penalty)
     reachable = np.isfinite(time)
     served = D[reachable].sum()
     unserved = total - served
