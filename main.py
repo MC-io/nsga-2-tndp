@@ -21,10 +21,11 @@ data/<name>_equity_ref.json, see tools/equity_experiment.py, or --guard 0)::
     20% of the population, --worst-q changes the share; --equity theil|log|atk2 are
     alternatives, the guard is on by default only with theil)
 
-A real city (data/<name>/city.json; route constraints default to the city's), with
-walking access time at both ends of every trip (see docs/arequipa_evaluator.md)::
+A real city (data/<name>/city.json; route constraints and the accessibility beta
+default to the city's), with the walk between home and stop at both ends of every trip
+and equity over census blocks (see docs/arequipa_evaluator.md)::
 
-    python main.py --city arequipa --access tobler --gens 20 --seed 1
+    python main.py --city arequipa --access tobler --gens 20 --seed 1 --objectives att,trt,equity
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ from pathlib import Path
 
 from tndp import NSGA2, NSGA2Config, grid_instance, load_network
 from tndp.city import load_city
-from tndp.equity import default_reference_path, load_reference, make_spec, median_street_time
+from tndp.equity import default_beta, default_reference_path, load_reference, make_spec, median_street_time
 
 
 def parse_args():
@@ -55,9 +56,9 @@ def parse_args():
     src.add_argument("--od", help="--city: O-D matrix name (default: the city's, v1_central for Arequipa; "
                      "e.g. v1_beta1.35_draw03 for an ensemble member in the city folder) or a *_demand.txt file")
     src.add_argument("--access", default="none", choices=["none", "flat", "tobler"],
-                     help="--city: walking time between zone and stop, added at both ends of every trip "
-                     "(to ATT and to the accessibility of the equity objective): none (default), "
-                     "flat (5 km/h) or tobler (with slope)")
+                     help="--city: walking time between zone and stop, home to stop at a trip's origin and "
+                     "stop to home at its destination (in ATT and in the accessibility of the equity "
+                     "objective): none (default), flat (5 km/h) or tobler (with slope)")
 
     ga = p.add_argument_group("NSGA-II")
     ga.add_argument("--pop", type=int, default=100)
@@ -67,6 +68,9 @@ def parse_args():
     ga.add_argument("--seed", type=int, default=None, help="random if omitted")
     ga.add_argument("--workers", type=int, default=1,
                     help="parallel processes for evaluation (0 = all CPU cores); worth it on large instances")
+    ga.add_argument("--cache-limit", type=int, default=0,
+                    help="max cached evaluations (0 = unbounded, the default); results do not change. "
+                    "A 400k-offspring Arequipa run needs a limit, see docs/arequipa_evaluator.md")
 
     tn = p.add_argument_group("transit network")
     tn.add_argument("--routes", type=int, default=None, help="number of routes (default 6, or the city's)")
@@ -91,9 +95,13 @@ def parse_args():
                     "mean log accessibility (Atkinson, aversion 1); atk2: minimise sum p_z/A_z (Atkinson, aversion 2)")
     eq.add_argument("--worst-q", type=float, default=0.2,
                     help="--equity worst20: population share of the worst-served group (default 0.2)")
-    eq.add_argument("--beta", type=float, default=None,
-                    help="decay of the accessibility weight exp(-beta*time); default ln 2 / the "
-                    "demand-weighted median street travel time")
+    eq.add_argument("--beta", default=None,
+                    help="decay of the accessibility weight exp(-beta*time): a number, or 'median' = ln 2 / "
+                    "the demand-weighted median street travel time; default the city's (O-D model) value, "
+                    "else median")
+    eq.add_argument("--equity-level", default=None, choices=["zone", "block"],
+                    help="units of the equity measures: block (census blocks, the default with a city that "
+                    "has them) or zone")
     eq.add_argument("--guard", type=float, default=None,
                     help="require mean accessibility >= GUARD x that of the reference route set "
                     "(0 = off; default 0.9 with --equity theil, off otherwise)")
@@ -155,12 +163,24 @@ def save_results(out: Path, front, history, net) -> None:
         print(f"plot: {path.name}")
 
 
+def resolve_beta(arg, net, city) -> tuple[float, str]:
+    """(beta, where it comes from) for --beta: a number, 'median', or None = city or median."""
+    if arg is None and city is not None and city.beta is not None:
+        return float(city.beta), f"{city.name} O-D model"
+    if arg is None or arg == "median":
+        return default_beta(net), f"ln 2 / median street time {median_street_time(net):g}"
+    try:
+        return float(arg), "--beta"
+    except ValueError:
+        raise SystemExit(f"error: --beta must be a number or 'median', not {arg!r}")
+
+
 def main():
     sys.stdout.reconfigure(line_buffering=True)  # show progress live even when redirected
     a = parse_args()
     city = None
-    if (a.od or a.access != "none") and not a.city:
-        raise SystemExit("error: --od and --access need --city")
+    if (a.od or a.access != "none" or a.equity_level == "block") and not a.city:
+        raise SystemExit("error: --od, --access and --equity-level block need --city")
     if a.city:
         if a.synthetic or a.network or a.demand:
             raise SystemExit("error: give --city or --network/--demand or --synthetic, not several")
@@ -184,8 +204,11 @@ def main():
                                       for v, d in zip((a.routes, a.min_len, a.max_len), defaults))
     if city:
         print(f"city: {city.name} ({city.folder})  O-D {city.od} ({city.od_check})  access {city.access_mode}"
-              + (f" (mean {net.access.mean():.2f} min per trip end)" if net.access is not None else "")
+              + (f" (mean {net.access.mean():.2f} min to the stop, {net.egress.mean():.2f} back)"
+                 if net.access is not None else "")
               + f"  routes {a.routes}, {a.min_len}-{a.max_len} zones")
+        if city.duplicate_routes:
+            print(f"today's network: {len(city.existing_routes)} routes ({len(city.duplicate_routes)} duplicates dropped)")
     n_edges = sum(len(x) for x in net.adj) // 2
     print(f"instance: {net.n} nodes, {n_edges} links, total demand {net.total_demand:.0f}")
     if a.seed is None:
@@ -213,15 +236,20 @@ def main():
                 ref_routes = load_reference(ref_path)["ref_solution"]["routes"]
             except (ValueError, OSError) as e:
                 raise SystemExit(f"error: {e}")
+        level = a.equity_level or ("block" if city and city.blocks is not None else "zone")
+        if level == "block" and (city is None or city.blocks is None):
+            raise SystemExit("error: --equity-level block needs a city with census blocks")
+        beta, beta_source = resolve_beta(a.beta, net, city)
         try:
-            equity = make_spec(net, a.beta, a.guard, ref_routes, a.transfer_penalty, a.equity, a.worst_q,
-                               population=city.population if city else None)
+            equity = make_spec(net, beta, a.guard, ref_routes, a.transfer_penalty, a.equity, a.worst_q,
+                               population=city.population if city else None,
+                               blocks=city.equity_blocks() if level == "block" else None)
         except ValueError as e:
             raise SystemExit(f"error: {e}")
         print(f"objectives: ATT, TRT, f3 {equity.measure}"
               + (f" q={equity.worst_q:g}" if equity.measure == "worst20" else "") + " (equity, "
-              + ("maximised" if equity.maximise else "minimised") + f")  beta {equity.beta:.5f}"
-              + ("" if a.beta else f" (ln 2 / median street time {median_street_time(net):g})")
+              + ("maximised" if equity.maximise else "minimised") + f")  beta {equity.beta:.5f} ({beta_source})"
+              + (f"  over {len(equity.population)} block units" if equity.level == "block" else "")
               + (f"  guard Abar >= {a.guard:g} x {equity.abar_ref:.2f} ({ref_path.name})" if a.guard > 0
                  else "  guard off"))
 
@@ -229,7 +257,7 @@ def main():
                       seed=a.seed, n_routes=a.routes, min_route_len=a.min_len, max_route_len=a.max_len,
                       transfer_penalty=a.transfer_penalty, operators=a.operators, p_random=a.p_random,
                       restrict_init=a.restrict_init, equity=equity,
-                      workers=a.workers, verbose=not a.quiet)
+                      workers=a.workers, cache_limit=a.cache_limit, verbose=not a.quiet)
     try:
         algo = NSGA2(net, cfg)
     except ValueError as e:

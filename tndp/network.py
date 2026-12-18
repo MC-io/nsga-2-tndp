@@ -31,7 +31,7 @@ class TransitNetwork:
 
     def __init__(self, n_nodes: int, edges: dict[tuple[int, int], float],
                  demand: np.ndarray, coords: np.ndarray | None = None,
-                 access: np.ndarray | None = None):
+                 access: np.ndarray | None = None, egress: np.ndarray | None = None):
         self.n = n_nodes
         self.adj: list[dict[int, float]] = [dict() for _ in range(n_nodes)]
         for (u, v), t in edges.items():
@@ -57,15 +57,13 @@ class TransitNetwork:
         # Undirected demand between unordered pairs, used to bias route generation.
         self.sym_demand = np.triu(demand + demand.T, k=1)
         self.coords = coords
-        # Walking time between each zone and its stop (minutes), added at both ends of
-        # every trip by the evaluation; None = no access time (the benchmarks).
-        if access is not None:
-            access = np.array(access, dtype=float)
-            if access.shape != (n_nodes,):
-                raise ValueError(f"access times have shape {access.shape}, expected ({n_nodes},)")
-            if not np.isfinite(access).all() or (access < 0).any():
-                raise ValueError("access times must be finite and >= 0")
-        self.access = access
+        # Walking time from each zone to its stop (access, at a trip's origin) and from the
+        # stop back into the zone (egress, at its destination), minutes; egress defaults to
+        # access (flat walks).  None = no walking time (the benchmarks).
+        if egress is not None and access is None:
+            raise ValueError("egress times need access times")
+        self.access = self._walk_times(access, "access", n_nodes)
+        self.egress = self.access if egress is None else self._walk_times(egress, "egress", n_nodes)
 
         self.dist, self._pred = self._all_pairs_shortest_paths()
         if np.isinf(self.dist).any():
@@ -99,6 +97,17 @@ class TransitNetwork:
                     pred[v] = u
                     heapq.heappush(heap, (nd, v))
         return dist, pred
+
+    @staticmethod
+    def _walk_times(times, name: str, n_nodes: int) -> np.ndarray | None:
+        if times is None:
+            return None
+        times = np.array(times, dtype=float)
+        if times.shape != (n_nodes,):
+            raise ValueError(f"{name} times have shape {times.shape}, expected ({n_nodes},)")
+        if not np.isfinite(times).all() or (times < 0).any():
+            raise ValueError(f"{name} times must be finite and >= 0")
+        return times
 
     def _all_pairs_shortest_paths(self):
         dist = np.empty((self.n, self.n))
