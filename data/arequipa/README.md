@@ -4,8 +4,8 @@ Copied byte for byte from the graph_construction repository by `tools/import_are
 (rerun it after that repository changes; it rewrites this file and `city.json`).
 
 - Repository: https://github.com/MC-io/network-visualization.git
-- Branch: `block-walk-directions`
-- Commit: `98f51aa13f3012fd4d86979a873871b7bd153021`
+- Branch: `main`
+- Commit: `0e7a5a861017d1b6567dffac2fa811ec09f9141e`
 
 | File | Bytes | SHA-1 |
 |---|---|---|

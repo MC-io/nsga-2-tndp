@@ -36,8 +36,8 @@
  },
  "source": {
   "repository": "https://github.com/MC-io/network-visualization.git",
-  "branch": "block-walk-directions",
-  "commit": "98f51aa13f3012fd4d86979a873871b7bd153021",
+  "branch": "main",
+  "commit": "0e7a5a861017d1b6567dffac2fa811ec09f9141e",
   "sha1": {
    "zones_coarse.json": "8a14acc1e8755916ba4c6cdab45acc3d458b843c",
    "graph_coarse.json": "8dcea1675d174b9ed4967ff2c4d28c6cf459316f",

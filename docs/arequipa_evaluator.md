@@ -30,7 +30,8 @@ This is the second version. Changes from the first, as decided after its review:
 
 `python tools/import_arequipa.py ../../SCRIPTS/graph_construction` copies the files byte for byte into `data/arequipa/`. It also writes `city.json` (file names, defaults, β, district names) and `README.md` (source commit and SHA-1 of every file).
 
-- **Source:** graph_construction branch `block-walk-directions` at commit `98f51aa13f3012fd4d86979a873871b7bd153021`, one commit on top of `main` (`3dd5a4d`, which was up to date with origin). It adds the per-block walk back from the stop (section 3). It is committed there but not pushed and not merged.
+- **Source:** graph_construction `main` at commit `0e7a5a861017d1b6567dffac2fa811ec09f9141e`, the merge of `block-walk-directions` (`98f51aa`). That branch adds the per-block walk back from the stop (section 3).
+- **Re-import after the merge:** the import was first made from `98f51aa` on the branch and then rerun from `main`. All 8 copied files were byte-identical, so the SHA-1s did not change, and today's network evaluates to a byte-identical `results/arequipa/evaluate.json`.
 - **Rebuild check:** rebuilding graph_construction with that commit changed only `zones_coarse.json` (one new field per zone) and `fine_to_coarse.json` (two new lists). Every other output was byte-identical. The one exception was `stops.html`, where folium draws new random map ids on every run; it was not committed.
 - `.gitattributes` marks `data/arequipa/**` as `-text`, so git never changes line endings and the recorded hashes stay valid on any checkout.
 
@@ -313,13 +314,13 @@ Checks:
 5. **Fixed: Tobler direction.** The destination end now uses the walk from the stop to the blocks. It is still weighted by population, not by where trips end.
 6. **The O-D β is calibrated on a different time.** The gravity model's time has no transfer penalty and no walking (section 3). Using its β for accessibility over passenger times is a modelling choice, which should be stated in the thesis.
 7. **β does not follow `--od`.** An ensemble member's own β multiplier is not applied to accessibility. This is deliberate (β is behavioural, not a property of the matrix), but sensitivity runs might want to vary it with `--beta`.
-8. **graph_construction's new commit is on a branch** (`block-walk-directions`, not pushed or merged). `data/arequipa/README.md` records that commit. After it is merged, rerun the import so the README points to `main`. The data will not change.
+8. **Resolved: graph_construction's walk-back commit was on a branch.** It is now merged into `main` (`0e7a5a8`), and `data/arequipa` was re-imported from there: same files, same hashes, same results.
 9. **10.2% of the trips are intrazonal** and are dropped, as on every instance. Report 88,009 trips/h as the modelled total.
 10. **f3_log and atk2 are infinite for any route set that leaves a populated zone unserved.** This affects only today's network.
 
 ## 8. Code
 
-- **graph_construction** (`block-walk-directions`):
+- **graph_construction** (`block-walk-directions`, merged into `main` as `0e7a5a8`):
   - `streets.StreetGraph.tobler_to_nearest(..., from_sources=True)` searches on the graph itself, giving the walk from the nearest source.
   - `coarse.tobler_access` stores both directions per block and per zone.
   - `coarse.save` writes `mean_walk_tobler_from_stop_min` per zone, and `block_population` and `block_tobler_from_stop_min` beside `blocks`. The 7 `blocks` columns that `od/build_od.py` unpacks are unchanged.
