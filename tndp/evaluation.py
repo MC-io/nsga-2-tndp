@@ -3,7 +3,9 @@
 Objectives (both minimised), following Mumford (2013):
 
 * f1 - passenger cost: average travel time per passenger (ATT), in-vehicle time
-  plus a fixed penalty for every transfer.
+  plus a fixed penalty for every transfer (plus the walk to the stop at the origin
+  and from the stop at the destination when the network has ``access`` times, see
+  :func:`passenger_times`).
 * f2 - operator cost: total route time (TRT), the sum of the one-way travel
   times of all routes.
 * f3 (optional, only with an :class:`~tndp.equity.EquitySpec`) - equity of the
@@ -46,7 +48,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .equity import (WORST_SHARE, EquitySpec, accessibility, atkinson2, guard_shortfall, log_mean, theil,
+from .equity import (WORST_SHARE, EquitySpec, atkinson2, guard_shortfall, log_mean, theil, unit_accessibility,
                      worst_served_contrib)
 from .network import INF, TransitNetwork
 
@@ -99,6 +101,25 @@ def assign_passengers(routes: list[list[int]], net: TransitNetwork, transfer_pen
     if _sp_dijkstra is not None:
         return _assign_scipy(routes, net, transfer_penalty)
     return _assign_python(routes, net, transfer_penalty)
+
+
+def add_walks(time: np.ndarray, net: TransitNetwork) -> np.ndarray:
+    """time[o, d] + access[o] + egress[d] for every pair o != d (inf stays inf); the
+    walk is the same whatever the itinerary, so it does not change route choice or
+    transfers.  Without ``net.access`` ``time`` itself is returned."""
+    if net.access is None:
+        return time
+    time = time + net.access[:, None] + net.egress[None, :]
+    np.fill_diagonal(time, 0.0)
+    return time
+
+
+def passenger_times(routes: list[list[int]], net: TransitNetwork, transfer_penalty: float):
+    """:func:`assign_passengers` with the walk to the stop at the origin and from the stop
+    at the destination (:func:`add_walks`).  Without ``net.access`` this is exactly
+    :func:`assign_passengers`."""
+    time, transfers = assign_passengers(routes, net, transfer_penalty)
+    return add_walks(time, net), transfers
 
 
 def _assign_scipy(routes: list[list[int]], net: TransitNetwork, transfer_penalty: float):
@@ -237,7 +258,8 @@ def evaluate(routes: list[list[int]], net: TransitNetwork, min_len: int, max_len
     duplicates = len(keys) - len(set(keys))
 
     # ---- passenger cost
-    time, transfers = assign_passengers(routes, net, transfer_penalty)
+    base, transfers = assign_passengers(routes, net, transfer_penalty)
+    time = add_walks(base, net)
     reachable = np.isfinite(time)
     served = D[reachable].sum()
     unserved = total - served
@@ -262,7 +284,7 @@ def evaluate(routes: list[list[int]], net: TransitNetwork, min_len: int, max_len
 
     # ---- equity (f3) and the accessibility guard
     if equity is not None:
-        acc = accessibility(time, equity.opportunities, equity.beta)
+        acc = unit_accessibility(base, equity)
         ev.theil, theil_contrib, ev.abar = theil(acc, equity.population)
         ev.f3_log, log_contrib = log_mean(acc, equity.population)
         ev.atk2, atk2_contrib = atkinson2(acc, equity.population)
@@ -273,8 +295,9 @@ def evaluate(routes: list[list[int]], net: TransitNetwork, min_len: int, max_len
             ev.worst_q = equity.worst_q
             if equity.worst_q != WORST_SHARE:
                 worst = worst_served_contrib(acc, equity.population, equity.worst_q)
-        ev.equity, ev.equity_contrib = {"theil": (ev.theil, theil_contrib), "log": (ev.f3_log, log_contrib),
-                                        "atk2": (ev.atk2, atk2_contrib), "worst20": worst}[equity.measure]
+        ev.equity, contrib = {"theil": (ev.theil, theil_contrib), "log": (ev.f3_log, log_contrib),
+                              "atk2": (ev.atk2, atk2_contrib), "worst20": worst}[equity.measure]
+        ev.equity_contrib = equity.zone_sums(contrib)
         ev.guard_shortfall = guard_shortfall(ev.abar, equity)
         ev.violation += ev.guard_shortfall
     return ev

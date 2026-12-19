@@ -1,0 +1,52 @@
+{
+ "name": "arequipa",
+ "description": "Arequipa (Peru), 125 coarse zones; bus in-vehicle minutes calibrated to the PMUS speed (7.3 km/h); O-D v1 (2017 base), public-transport trips/h, AM peak",
+ "zones": "zones_coarse.json",
+ "graph": "graph_coarse.json",
+ "routes_existing": "routes_existing_coarse_final.json",
+ "od_default": "v1_central",
+ "od_manifest": "od_v1_ensemble.json",
+ "blocks": "fine_to_coarse.json",
+ "beta": 0.059429,
+ "beta_source": "od_v1_central.json settings.beta (mean trip time 34 min), the O-D model's exp(-beta x time) deterrence",
+ "routes": 137,
+ "routes_existing_with_duplicates": 153,
+ "min_len": 3,
+ "max_len": 23,
+ "district_names": {
+  "040101": "Arequipa",
+  "040102": "Alto Selva Alegre",
+  "040103": "Cayma",
+  "040104": "Cerro Colorado",
+  "040105": "Characato",
+  "040106": "Chiguata",
+  "040107": "Jacobo Hunter",
+  "040109": "Mariano Melgar",
+  "040110": "Miraflores",
+  "040111": "Mollebaya",
+  "040112": "Paucarpata",
+  "040116": "Sabandia",
+  "040117": "Sachaca",
+  "040122": "Socabaya",
+  "040123": "Tiabaya",
+  "040124": "Uchumayo",
+  "040126": "Yanahuara",
+  "040128": "Yura",
+  "040129": "Jose Luis Bustamante y Rivero"
+ },
+ "source": {
+  "repository": "https://github.com/MC-io/network-visualization.git",
+  "branch": "main",
+  "commit": "0e7a5a861017d1b6567dffac2fa811ec09f9141e",
+  "sha1": {
+   "zones_coarse.json": "8a14acc1e8755916ba4c6cdab45acc3d458b843c",
+   "graph_coarse.json": "8dcea1675d174b9ed4967ff2c4d28c6cf459316f",
+   "routes_existing_coarse_final.json": "446767357cd46761fcfa399d1e69e92b2d946229",
+   "od_v1_central.json": "8542aeb3ec2494171854e2e6091423107abddfb2",
+   "od_v1_central_demand.txt": "66fc0496758e7fca72c37f46d3c19ca65e3e7a4f",
+   "od_v1_ensemble.json": "1d8cad470b7d7016fe18a639197753f8b5994ff2",
+   "walk_links_coarse.json": "6392c8553ebd4554d0ecffc2e386692c85efc4bf",
+   "fine_to_coarse.json": "cf12ae75d115f7770f592c4a233095500fb3420c"
+  }
+ }
+}

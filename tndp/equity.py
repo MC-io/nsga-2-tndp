@@ -29,7 +29,8 @@ third objective.
 For a route set R, with tau_zk the passenger trip time from z to k (in-vehicle
 time plus the transfer penalty per transfer, from the passenger assignment):
 
-* population of zone z:      p_z = sum_j d_zj   (outgoing demand, a proxy)
+* population of zone z:      p_z = sum_j d_zj   (outgoing demand, a proxy; a city with
+                             census data passes its population to make_spec instead)
 * opportunities at zone k:   O_k = sum_i d_ik   (attracted demand, a proxy)
 * accessibility of zone z:   A_z = sum_{k != z} O_k exp(-beta tau_zk)
 * population-weighted mean:  Abar = (1/P) sum_z p_z A_z,  P = sum_z p_z
@@ -41,7 +42,23 @@ tau = inf and contributes nothing to A_z (exp(-inf) = 0); x ln x is taken as 0 a
 x = 0.  Zones with p_z = 0 carry no weight.
 
 beta defaults to ln 2 / (demand-weighted median street shortest-path time), so an
-opportunity at the median trip time counts half.
+opportunity at the median trip time counts half (a city passes its own value).
+
+Walking (a network with access/egress times, see TransitNetwork): a round trip from z
+to k walks z -> stop (a_out), stop -> k, k -> stop and stop -> z (a_in); each walk counts
+half, so with the walk term w = (a_out + a_in) / 2 of each end
+
+    A_z = sum_{k != z} O_k exp(-beta (w_z + tau_zk + w_k))
+        = exp(-beta w_z) * A''_z,   A''_z = sum_{k != z} O_k exp(-beta (tau_zk + w_k)).
+
+With flat walks (a_out = a_in) this is tau plus the walk at both ends, as in ATT.
+
+Units (``EquitySpec.unit_zone``): the measures are computed over zones, or over census
+blocks inside the zones (``Blocks``).  Block b of zone z has its own walk term w_b and
+A_b = exp(-beta w_b) * A''_z, so the transit part A''_z is computed once per zone and
+the per-block factors exp(-beta w_b) once per instance.  Blocks with the same zone and
+walk term are merged (identical A_b, populations summed; every measure is unchanged).
+Per-zone contributions are the sums over the zone's blocks.
 
 Guard against levelling down: a route set must keep Abar >= guard * Abar(R_ref),
 R_ref being a reference route set (the best-ATT solution of a 2-objective run).
@@ -63,20 +80,41 @@ WORST_SHARE = 0.2       # population share of the reported worst-served group
 MEASURES = {"theil": False, "log": True, "atk2": False, "worst20": True}    # measure -> maximised?
 
 
+LEVELS = ("zone", "block")
+
+
+@dataclass
+class Blocks:
+    """Census blocks of a city: zone, population and walk term w_b (minutes) per block."""
+    zone: np.ndarray
+    population: np.ndarray
+    walk: np.ndarray
+
+
 @dataclass
 class EquitySpec:
     """Instance data of the equity objective; picklable for the worker processes."""
     beta: float
-    population: np.ndarray          # p_z
+    population: np.ndarray          # p_u of every unit (zone, or block with unit_zone)
     opportunities: np.ndarray       # O_k
     abar_ref: float | None = None   # Abar of R_ref with this beta; None disables the guard
     guard: float = 0.9
     measure: str = "worst20"        # a key of MEASURES
     worst_q: float = WORST_SHARE    # population share of the worst20 objective
+    level: str = "zone"             # a key of LEVELS
+    unit_zone: np.ndarray | None = None           # zone of every unit; None = the units are the zones
+    unit_factor: np.ndarray | None = None         # exp(-beta w_u); None = no walking (and zone units)
+    dest_opportunities: np.ndarray | None = None  # O_k exp(-beta w_k), set with unit_factor
 
     @property
     def maximise(self) -> bool:
         return MEASURES[self.measure]
+
+    def zone_sums(self, values: np.ndarray) -> np.ndarray:
+        """Per-unit values summed per zone (unchanged at zone level)."""
+        if self.unit_zone is None:
+            return values
+        return np.bincount(self.unit_zone, values, minlength=len(self.opportunities))
 
 
 def median_street_time(net) -> float:
@@ -98,6 +136,16 @@ def accessibility(time: np.ndarray, opportunities: np.ndarray, beta: float) -> n
     w = np.exp(-beta * np.asarray(time, dtype=float))
     np.fill_diagonal(w, 0.0)
     return w @ opportunities
+
+
+def unit_accessibility(time: np.ndarray, spec: EquitySpec) -> np.ndarray:
+    """A_u of every unit of ``spec`` from the assignment's times (without walking)."""
+    if spec.unit_factor is None:
+        return accessibility(time, spec.opportunities, spec.beta)
+    acc = accessibility(time, spec.dest_opportunities, spec.beta)       # A''_z
+    if spec.unit_zone is not None:
+        acc = acc[spec.unit_zone]
+    return spec.unit_factor * acc
 
 
 def theil(acc: np.ndarray, population: np.ndarray) -> tuple[float, np.ndarray, float]:
@@ -173,19 +221,30 @@ def zone_weights(net) -> tuple[np.ndarray, np.ndarray]:
     return net.demand.sum(axis=1), net.demand.sum(axis=0)
 
 
-def mean_accessibility(routes, net, beta: float, transfer_penalty: float) -> float:
+def mean_accessibility(routes, net, spec: EquitySpec, transfer_penalty: float) -> float:
+    """Abar of ``routes`` under ``spec``."""
     from .evaluation import assign_passengers
-    p, opp = zone_weights(net)
     time, _ = assign_passengers(routes, net, transfer_penalty)
-    return theil(accessibility(time, opp, beta), p)[2]
+    return theil(unit_accessibility(time, spec), spec.population)[2]
+
+
+def zone_walk(net) -> np.ndarray | None:
+    """Walk term w_z = (access + egress) / 2 of every zone; None without walking times."""
+    if getattr(net, "access", None) is None:
+        return None
+    return (net.access + net.egress) / 2.0
 
 
 def make_spec(net, beta: float | None = None, guard: float = 0.9, ref_routes=None,
               transfer_penalty: float = 5.0, measure: str = "worst20",
-              worst_q: float = WORST_SHARE) -> EquitySpec:
+              worst_q: float = WORST_SHARE, population: np.ndarray | None = None,
+              blocks: Blocks | None = None) -> EquitySpec:
     """Equity data for ``net``.  Abar_ref is recomputed from ``ref_routes`` with the
     given beta, so the guard stays consistent when beta is overridden.  ``worst_q`` is
-    the population share of the worst20 objective (ignored by the other measures)."""
+    the population share of the worst20 objective (ignored by the other measures).
+    ``population`` replaces the outgoing-demand proxy p_z (e.g. census population).
+    With ``blocks`` the units are census blocks (their own population and walk terms);
+    the zones' walk terms come from the network's access/egress times."""
     if beta is None:
         beta = default_beta(net)
     if beta <= 0 or not math.isfinite(beta):
@@ -199,9 +258,34 @@ def make_spec(net, beta: float | None = None, guard: float = 0.9, ref_routes=Non
     if guard > 0 and ref_routes is None:
         raise ValueError("the accessibility guard needs a reference route set (or guard 0)")
     p, opp = zone_weights(net)
-    abar_ref = mean_accessibility(ref_routes, net, beta, transfer_penalty) if guard > 0 else None
-    return EquitySpec(beta=beta, population=p, opportunities=opp, abar_ref=abar_ref, guard=guard,
-                      measure=measure, worst_q=worst_q)
+    if population is not None:
+        p = np.array(population, dtype=float)
+        if p.shape != (net.n,) or (p < 0).any() or p.sum() <= 0:
+            raise ValueError(f"population must be {net.n} values >= 0 with a positive sum")
+    spec = EquitySpec(beta=beta, population=p, opportunities=opp, guard=guard, measure=measure, worst_q=worst_q)
+    walk = zone_walk(net)
+    if walk is not None:
+        spec.unit_factor = np.exp(-beta * walk)
+        spec.dest_opportunities = opp * spec.unit_factor
+    if blocks is not None:
+        zone, bpop, bwalk = (np.asarray(x) for x in (blocks.zone, blocks.population, blocks.walk))
+        if not zone.shape == bpop.shape == bwalk.shape or zone.ndim != 1:
+            raise ValueError("blocks need one zone, population and walk term each")
+        if len(zone) and ((zone < 0).any() or (zone >= net.n).any()):
+            raise ValueError(f"block zones must be in 0..{net.n - 1}")
+        if (bpop < 0).any() or bpop.sum() <= 0 or (bwalk < 0).any() or not np.isfinite(bwalk).all():
+            raise ValueError("block populations must be >= 0 with a positive sum, walks finite and >= 0")
+        keep = bpop > 0
+        units, inverse = np.unique(np.column_stack((zone[keep], bwalk[keep])), axis=0, return_inverse=True)
+        spec.level = "block"
+        spec.unit_zone = units[:, 0].astype(np.intp)
+        spec.population = np.bincount(inverse.ravel(), bpop[keep].astype(float), minlength=len(units))
+        spec.unit_factor = np.exp(-beta * units[:, 1])
+        if spec.dest_opportunities is None:
+            spec.dest_opportunities = opp
+    if guard > 0:
+        spec.abar_ref = mean_accessibility(ref_routes, net, spec, transfer_penalty)
+    return spec
 
 
 def load_reference(path) -> dict:

@@ -23,6 +23,9 @@ three plots (if matplotlib is installed):
 
 Benchmark instances (Mandl, Mumford0-3) are ready to use in `data/`; see
 `data/README.md` for their sizes and the route parameters used in the literature.
+The real-city instance Arequipa (125 zones, today's 137 routes, census population per
+zone and per census block, walking times in both directions) is in `data/arequipa/`: `--city arequipa`, see
+`docs/arequipa_evaluator.md`.
 
 | Input | Format |
 |---|---|
@@ -32,6 +35,7 @@ Benchmark instances (Mandl, Mumford0-3) are ready to use in `data/`; see
 | Speed | `--workers N` evaluates offspring in N processes (`0` = all cores); same results as `1`. Worth it from ~100 nodes up. |
 | TNDP | `--routes` (number of routes), `--min-len`/`--max-len` (stops per route), `--transfer-penalty` (minutes) |
 | Equity objective | `--objectives att,trt,equity` adds f3, an equity measure of zone accessibility (default `att,trt`, unchanged); `--equity worst20` (default: mean accessibility of the worst-served 20% of the population, maximised; `--worst-q` sets the share, default 0.2), `theil` (Theil index, minimised), `log` (f3_log = mean log accessibility, maximised) or `atk2` (Σ p_z/A_z, Atkinson ε = 2, minimised); `--beta` (default ln 2 / demand-weighted median street time), `--guard` (mean accessibility must stay ≥ guard × that of the reference route set in `data/<name>_equity_ref.json`; default 0.9 with theil, off otherwise; 0 = off), `--equity-ref`. Extra outputs: f3_theil/f3_log/f3_atk2/Abar/worst20 columns for every solution (plus `worst_q<q>` when `--worst-q` ≠ 0.2), per-zone f3 contributions (`zone_contributions.csv`, `pareto_front.json`) and `equity_tradeoff.png`. See `docs/equity_objective.md`. |
+| City | `--city NAME` (a folder under `data/` with `city.json`, or a path) instead of `--network`/`--demand`; `--routes`/`--min-len`/`--max-len` default to the city's (Arequipa: 137, 3-23). `--od NAME` picks the O-D matrix (default `v1_central`; ensemble members by name, checked against the manifest's SHA-1). `--access none` (default), `flat` or `tobler` adds the walk home -> stop at a trip's origin and stop -> home at its destination, in ATT and in the equity objective's accessibility. With a city the equity objective uses census population, is computed over census blocks (`--equity-level block`, default; `zone` for comparison) and uses the O-D model's beta (`--beta median` for ln 2 / median street time). `--cache-limit N` bounds the evaluation cache for long runs (results unchanged). `tools/arequipa_report.py` evaluates today's network, times the optimizer and sizes its memory. |
 | Operators | `--operators random` (default) adds stops to routes uniformly at random (the original operators); `--operators demand` by demand gain (an option; no measurable gain on Mandl or Mumford3, see `docs/demand_guided_operators.md`); `--p-random` (default 0.2) = share of uniform picks in demand mode; `--restrict-init` = demand-mode initialisation only from OD pairs whose shortest path already has a valid number of stops (off by default) |
 
 ## Model
@@ -76,6 +80,7 @@ Reported per solution: d0/d1/d2/d_un = % of demand with 0/1/2/more-or-unserved t
 tndp/network.py     graph + demand, loaders, shortest paths, synthetic grid city
 tndp/evaluation.py  passenger assignment, objectives, constraints
 tndp/equity.py      equity objective f3 (accessibility, worst-served share, Theil/log/atk2, guard)
+tndp/city.py        real-city instances (data/<name>/city.json): O-D by name, walks, census blocks, today's routes
 tndp/operators.py   init, crossover, mutations, repair
 tndp/nsga2.py       NSGA-II core
 tndp/plots.py       matplotlib figures

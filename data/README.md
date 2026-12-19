@@ -8,6 +8,7 @@
 | `mumford2_*` | 110 | 385 | 4,847,900 | Mumford (2013) |
 | `mumford3_*` | 127 | 425 | 6,394,950 | Mumford (2013) |
 | `example_*` | 25 | 35 | 29,792 | synthetic grid made by `tndp.network.grid_instance` (not a benchmark) |
+| `arequipa/` | 125 | 293 | 88,009 (98,010 incl. intrazonal) | real city, from graph_construction; see `arequipa/README.md` and `docs/arequipa_evaluator.md` |
 
 Each instance has three files: `<name>_network.csv` (`from,to,time`, one row per
 undirected link, 0-based node ids), `<name>_demand.txt` (n x n OD matrix) and

@@ -14,6 +14,7 @@ evaluation) live in :mod:`tndp.operators` and :mod:`tndp.evaluation`.
 
 from __future__ import annotations
 
+import itertools
 import math
 import multiprocessing as mp
 import os
@@ -50,6 +51,7 @@ class NSGA2Config:
     mutation_weights: dict[str, float] = field(default_factory=dict)
     equity: EquitySpec | None = None    # set -> third objective f3 (equity) and the accessibility guard
     workers: int = 1                    # processes evaluating offspring; 0 = all CPU cores
+    cache_limit: int = 0                # max cached evaluations, 0 = unbounded (results do not change)
     verbose: bool = True
     log_every: int = 10
 
@@ -215,6 +217,7 @@ class NSGA2:
         self.cons = RouteConstraints(cfg.n_routes, cfg.min_route_len, cfg.max_route_len,
                                      cfg.operators, cfg.p_random, cfg.restrict_init)
         self._cache: dict = {}
+        self._evaluated = 0                 # evaluations run (= len(_cache) without a cache limit)
         self._pool = None
         self._workers = 1
         self.n_obj = 2 if cfg.equity is None else 3
@@ -224,7 +227,10 @@ class NSGA2:
     # ------------------------------------------------------------ evaluation
     def _evaluate_all(self, inds: list[Individual]) -> list[Individual]:
         """Evaluate a batch, skipping route sets already seen.  Evaluation is
-        deterministic, so results do not depend on the number of workers."""
+        deterministic, so results do not depend on the number of workers.  With
+        ``cache_limit`` the oldest half of the cache is dropped once it is exceeded; a
+        dropped route set that comes back is evaluated again to the same result, so
+        only time is spent (a long Arequipa run would otherwise cache gigabytes)."""
         todo: dict = {}
         for ind in inds:
             if ind.key not in self._cache:
@@ -238,8 +244,13 @@ class NSGA2:
                 evs = [evaluate(r, self.net, self.cons.min_len, self.cons.max_len, self.cfg.transfer_penalty,
                                 self.cfg.equity) for r in route_sets]
             self._cache.update(zip(keys, evs))
+            self._evaluated += len(keys)
         for ind in inds:
             ind.ev = self._cache[ind.key]
+        limit = self.cfg.cache_limit
+        if limit and len(self._cache) > limit:
+            for k in list(itertools.islice(self._cache, len(self._cache) - limit // 2)):
+                del self._cache[k]
         return inds
 
     # ------------------------------------------------------------- selection
@@ -312,7 +323,7 @@ class NSGA2:
             rec["best_equity"] = -best if self.cfg.equity.maximise else best      # natural sense
         rec.update({
             "hypervolume": hypervolume([i.objectives for i in front], self.hv_ref) if self.hv_ref else math.nan,
-            "evaluations": len(self._cache),
+            "evaluations": self._evaluated,
             "seconds": time.perf_counter() - t0,
         })
         self.history.append(rec)
